@@ -11,6 +11,7 @@ import (
 	"github.com/mockcloud/mockcloud/internal/config"
 	"github.com/mockcloud/mockcloud/internal/httpapi"
 	"github.com/mockcloud/mockcloud/internal/protocol/respond"
+	"github.com/mockcloud/mockcloud/internal/services/apigatewayv2"
 	"github.com/mockcloud/mockcloud/internal/services/bedrock"
 	"github.com/mockcloud/mockcloud/internal/services/cloudwatch"
 	"github.com/mockcloud/mockcloud/internal/services/dynamodb"
@@ -37,10 +38,10 @@ func set(items ...string) map[string]struct{} {
 	return m
 }
 
-var iamActions = set("AssumeRole", "GetCallerIdentity", "GetSessionToken", "CreateRole", "DeleteRole", "GetRole", "ListRoles", "ListRolePolicies", "ListAttachedRolePolicies", "ListRoleTags", "CreatePolicy", "AttachRolePolicy", "DetachRolePolicy", "PutRolePolicy", "DeleteRolePolicy", "CreateUser", "GetUser", "ListUsers", "DeleteUser", "CreateAccessKey", "ListInstanceProfilesForRole")
-var ec2Actions = set("RunInstances", "DescribeInstances", "DescribeInstanceStatus", "DescribeInstanceAttribute", "TerminateInstances", "StopInstances", "StartInstances", "CreateSecurityGroup", "DescribeSecurityGroups", "DeleteSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress", "RevokeSecurityGroupIngress", "RevokeSecurityGroupEgress", "CreateKeyPair", "DescribeKeyPairs", "DeleteKeyPair", "ImportKeyPair", "DescribeImages", "DescribeAvailabilityZones", "DescribeRegions", "DescribeVpcs", "DescribeSubnets", "DescribeInternetGateways", "DescribeRouteTables", "DescribeInstanceTypes", "CreateTags", "DescribeSecurityGroupRules")
+var iamActions = set("AssumeRole", "GetCallerIdentity", "GetSessionToken", "CreateRole", "DeleteRole", "GetRole", "ListRoles", "ListRolePolicies", "ListAttachedRolePolicies", "ListRoleTags", "CreatePolicy", "AttachRolePolicy", "DetachRolePolicy", "PutRolePolicy", "DeleteRolePolicy", "CreateUser", "GetUser", "ListUsers", "DeleteUser", "CreateAccessKey", "ListInstanceProfilesForRole", "CreateInstanceProfile", "GetInstanceProfile", "AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile", "DeleteInstanceProfile")
+var ec2Actions = set("RunInstances", "DescribeInstances", "DescribeInstanceStatus", "DescribeInstanceAttribute", "TerminateInstances", "StopInstances", "StartInstances", "CreateSecurityGroup", "DescribeSecurityGroups", "DeleteSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress", "RevokeSecurityGroupIngress", "RevokeSecurityGroupEgress", "CreateKeyPair", "DescribeKeyPairs", "DeleteKeyPair", "ImportKeyPair", "DescribeImages", "DescribeAvailabilityZones", "DescribeRegions", "DescribeVpcs", "DescribeSubnets", "DescribeInternetGateways", "DescribeRouteTables", "DescribeInstanceTypes", "CreateTags", "DescribeSecurityGroupRules", "AssociateIamInstanceProfile", "DisassociateIamInstanceProfile", "DescribeIamInstanceProfileAssociations")
 var sqsActions = set("CreateQueue", "GetQueueUrl", "ListQueues", "DeleteQueue", "SendMessage", "SendMessageBatch", "ReceiveMessage", "DeleteMessage", "DeleteMessageBatch", "ChangeMessageVisibility", "ChangeMessageVisibilityBatch", "GetQueueAttributes", "SetQueueAttributes", "PurgeQueue")
-var snsActions = set("CreateTopic", "DeleteTopic", "ListTopics", "Subscribe", "Unsubscribe", "Publish", "ListSubscriptions", "PublishBatch", "SetSubscriptionAttributes", "GetSubscriptionAttributes", "ListSubscriptionsByTopic", "GetTopicAttributes", "SetTopicAttributes")
+var snsActions = set("CreateTopic", "DeleteTopic", "ListTopics", "Subscribe", "Unsubscribe", "Publish", "ListSubscriptions", "PublishBatch", "SetSubscriptionAttributes", "GetSubscriptionAttributes", "ListSubscriptionsByTopic", "GetTopicAttributes", "SetTopicAttributes", "TagResource", "UntagResource", "ListTagsForResource")
 var sesActions = set("SendEmail", "SendRawEmail", "VerifyEmailIdentity", "VerifyEmailAddress", "ListIdentities", "ListVerifiedEmailAddresses", "DeleteIdentity", "GetSendQuota", "GetSendStatistics", "GetIdentityVerificationAttributes")
 
 type Dispatcher struct {
@@ -59,9 +60,10 @@ type Dispatcher struct {
 	iamSvc     *iam.Service
 	smSvc      *secretsmanager.Service
 	bedrockSvc *bedrock.Service
+	apigwSvc   *apigatewayv2.Service
 }
 
-func New(st *store.Store, cfg *config.Config, lambdaSvc *lambda.Service, s3Svc *s3.Service, ddbSvc *dynamodb.Service, ebSvc *eventbridge.Service, sesSvc *ses.Service, ec2Svc *ec2.Service, iamSvc *iam.Service, smSvc *secretsmanager.Service, bedrockSvc *bedrock.Service) *Dispatcher {
+func New(st *store.Store, cfg *config.Config, lambdaSvc *lambda.Service, s3Svc *s3.Service, ddbSvc *dynamodb.Service, ebSvc *eventbridge.Service, sesSvc *ses.Service, ec2Svc *ec2.Service, iamSvc *iam.Service, smSvc *secretsmanager.Service, bedrockSvc *bedrock.Service, apigwSvc *apigatewayv2.Service) *Dispatcher {
 	snsSvc := sns.New(st, lambdaSvc)
 	sfnSvc := stepfunctions.New(st)
 
@@ -138,6 +140,7 @@ func New(st *store.Store, cfg *config.Config, lambdaSvc *lambda.Service, s3Svc *
 		iamSvc:     iamSvc,
 		smSvc:      smSvc,
 		bedrockSvc: bedrockSvc,
+		apigwSvc:   apigwSvc,
 	}
 }
 
@@ -176,7 +179,8 @@ func (d *Dispatcher) Dispatch(w http.ResponseWriter, r *httpapi.Request) {
 		d.ddbSvc.Handler(w, r)
 	case strings.HasPrefix(target, "AWSLambda") ||
 		strings.HasPrefix(path, "/2015-03-31/functions") || strings.HasPrefix(path, "/2015-03-31/event-source-mappings") ||
-		strings.HasPrefix(path, "/2020-06-30/functions") || strings.HasPrefix(path, "/2020-06-30/event-source-mappings"):
+		strings.HasPrefix(path, "/2020-06-30/functions") || strings.HasPrefix(path, "/2020-06-30/event-source-mappings") ||
+		strings.HasPrefix(path, "/2017-03-31/tags"):
 		d.lambdaSvc.Handler(w, r)
 	case strings.HasPrefix(target, "AmazonSimpleNotificationService") || has(snsActions, action):
 		d.snsSvc.Handler(w, r)
@@ -194,6 +198,8 @@ func (d *Dispatcher) Dispatch(w http.ResponseWriter, r *httpapi.Request) {
 		cloudwatch.Handler(w, r, d.st)
 	case strings.HasPrefix(path, "/model/") || strings.HasPrefix(path, "/guardrail/"):
 		d.bedrockSvc.Handler(w, r)
+	case strings.HasPrefix(path, "/v2/apis") || strings.HasPrefix(path, "/_aws/execute-api/"):
+		d.apigwSvc.Handler(w, r)
 	default:
 		d.s3Svc.Handler(w, r)
 	}

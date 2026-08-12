@@ -20,6 +20,7 @@ import (
 	"github.com/mockcloud/mockcloud/internal/httpapi"
 	"github.com/mockcloud/mockcloud/internal/iampolicy"
 	"github.com/mockcloud/mockcloud/internal/protocol/respond"
+	"github.com/mockcloud/mockcloud/internal/services/apigatewayv2"
 	"github.com/mockcloud/mockcloud/internal/services/bedrock"
 	"github.com/mockcloud/mockcloud/internal/services/dynamodb"
 	"github.com/mockcloud/mockcloud/internal/services/ec2"
@@ -50,7 +51,8 @@ func main() {
 	iamSvc := iam.New(st)
 	smSvc := secretsmanager.New(st)
 	bedrockSvc := bedrock.New(st)
-	disp := dispatch.New(st, cfg, lambdaSvc, s3Svc, ddbSvc, ebSvc, sesSvc, ec2Svc, iamSvc, smSvc, bedrockSvc)
+	apigwSvc := apigatewayv2.New(st, lambdaSvc)
+	disp := dispatch.New(st, cfg, lambdaSvc, s3Svc, ddbSvc, ebSvc, sesSvc, ec2Svc, iamSvc, smSvc, bedrockSvc, apigwSvc)
 
 	// Opt-in security middleware (src/index.js: SigV4 then IAM, before dispatch).
 	sigv4Enabled := cfg.VerifySigV4
@@ -84,6 +86,7 @@ func main() {
 	controlplane.RegisterTerminalRoutes(router, deps)
 	sesSvc.RegisterUIRoutes(add)
 	bedrockSvc.RegisterUIRoutes(add)
+	apigwSvc.RegisterUIRoutes(add)
 	if cfg.TestEndpoints {
 		controlplane.RegisterTestRoutes(router, deps, ebSvc)
 	}

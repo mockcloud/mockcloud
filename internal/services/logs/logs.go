@@ -47,13 +47,22 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	switch op {
 	case "CreateLogGroup":
 		name := httpapi.Str(b, "logGroupName")
+		tagsAtCreate, _ := b["tags"].(map[string]any)
 		var exists bool
 		l.st.With(func(s *state.State) {
 			if s.Logs.Groups[name] != nil {
 				exists = true
 				return
 			}
-			ensureGroup(s, name)
+			g := ensureGroup(s, name)
+			if len(tagsAtCreate) > 0 {
+				g.Tags = map[string]string{}
+				for k, v := range tagsAtCreate {
+					if sv, ok := v.(string); ok {
+						g.Tags[k] = sv
+					}
+				}
+			}
 		})
 		if exists {
 			respond.ErrorJSON(w, 400, "ResourceAlreadyExistsException", "The specified log group already exists")
@@ -142,9 +151,13 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 		l.st.With(func(s *state.State) {
 			for _, g := range s.Logs.Groups {
 				if strings.HasPrefix(g.Name, prefix) {
-					groups = append(groups, map[string]any{
+					entry := map[string]any{
 						"logGroupName": g.Name, "arn": g.Arn, "creationTime": g.Created, "storedBytes": 0,
-					})
+					}
+					if g.RetentionInDays != nil {
+						entry["retentionInDays"] = *g.RetentionInDays
+					}
+					groups = append(groups, entry)
 				}
 			}
 		})
@@ -189,6 +202,113 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 		}
 		respond.JSON(w, 200, map[string]any{"logStreams": streams})
 
+	case "PutRetentionPolicy":
+		days, ok := intField(b, "retentionInDays")
+		var missing bool
+		l.st.With(func(s *state.State) {
+			g := s.Logs.Groups[httpapi.Str(b, "logGroupName")]
+			if g == nil {
+				missing = true
+				return
+			}
+			if ok {
+				d := int(days)
+				g.RetentionInDays = &d
+			}
+		})
+		if missing {
+			respond.ErrorJSON(w, 400, "ResourceNotFoundException", "The specified log group does not exist")
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	case "DeleteRetentionPolicy":
+		var missing bool
+		l.st.With(func(s *state.State) {
+			g := s.Logs.Groups[httpapi.Str(b, "logGroupName")]
+			if g == nil {
+				missing = true
+				return
+			}
+			g.RetentionInDays = nil
+		})
+		if missing {
+			respond.ErrorJSON(w, 400, "ResourceNotFoundException", "The specified log group does not exist")
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	// ── Resource tagging — TagResource/UntagResource/ListTagsForResource
+	// were never implemented at all, which 400'd every read-back of a tagged
+	// log group (resourceArn-addressed, unlike CreateLogGroup's logGroupName). ─
+	case "TagResource":
+		resourceArn := httpapi.Str(b, "resourceArn")
+		newTags, _ := b["tags"].(map[string]any)
+		var found bool
+		l.st.With(func(s *state.State) {
+			g := findLogGroupByArn(s, resourceArn)
+			if g == nil {
+				return
+			}
+			found = true
+			if g.Tags == nil {
+				g.Tags = map[string]string{}
+			}
+			for k, v := range newTags {
+				if sv, ok := v.(string); ok {
+					g.Tags[k] = sv
+				}
+			}
+		})
+		if !found {
+			respond.ErrorJSON(w, 400, "ResourceNotFoundException", "The specified log group does not exist")
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	case "UntagResource":
+		resourceArn := httpapi.Str(b, "resourceArn")
+		keys, _ := b["tagKeys"].([]any)
+		var found bool
+		l.st.With(func(s *state.State) {
+			g := findLogGroupByArn(s, resourceArn)
+			if g == nil {
+				return
+			}
+			found = true
+			for _, k := range keys {
+				if sk, ok := k.(string); ok {
+					delete(g.Tags, sk)
+				}
+			}
+		})
+		if !found {
+			respond.ErrorJSON(w, 400, "ResourceNotFoundException", "The specified log group does not exist")
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	case "ListTagsForResource":
+		resourceArn := httpapi.Str(b, "resourceArn")
+		var tags map[string]string
+		var found bool
+		l.st.With(func(s *state.State) {
+			g := findLogGroupByArn(s, resourceArn)
+			if g == nil {
+				return
+			}
+			found = true
+			tags = g.Tags
+		})
+		if !found {
+			respond.ErrorJSON(w, 400, "ResourceNotFoundException", "The specified log group does not exist")
+			return
+		}
+		if tags == nil {
+			tags = map[string]string{}
+		}
+		respond.JSON(w, 200, map[string]any{"tags": tags})
+
 	case "DeleteLogGroup":
 		l.st.With(func(s *state.State) { delete(s.Logs.Groups, httpapi.Str(b, "logGroupName")) })
 		respond.JSON(w, 200, map[string]any{})
@@ -204,6 +324,20 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	default:
 		respond.ErrorJSON(w, 400, "UnknownOperationException", "Unknown Logs op: "+op)
 	}
+}
+
+// findLogGroupByArn — tag operations address a log group by ARN, unlike every
+// other Logs operation (logGroupName), and s.Logs.Groups is keyed by name.
+// ARNs carry a trailing ":*" by convention (see ensureGroup) that callers may
+// or may not include, so compare with it stripped from both sides.
+func findLogGroupByArn(s *state.State, arn string) *state.LogGroup {
+	trimmed := strings.TrimSuffix(arn, ":*")
+	for _, g := range s.Logs.Groups {
+		if strings.TrimSuffix(g.Arn, ":*") == trimmed {
+			return g
+		}
+	}
+	return nil
 }
 
 func ensureGroup(s *state.State, name string) *state.LogGroup {

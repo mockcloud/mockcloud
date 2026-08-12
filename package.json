@@ -48,10 +48,12 @@
   ],
   "comment:optionalDependencies": "At publish time (docs/MIGRATION.md §Release) the release pipeline adds @mockcloud/cli-<os>-<arch> platform packages here so `npx mockcloud` fetches the matching prebuilt binary (esbuild pattern). Omitted from the repo so `npm install` stays clean before those packages are published.",
   "devDependencies": {
+    "@aws-sdk/client-apigatewayv2": "^3.1045.0",
     "@aws-sdk/client-cloudwatch": "^3.1045.0",
     "@aws-sdk/client-cloudwatch-logs": "^3.1045.0",
     "@aws-sdk/client-dynamodb": "^3.1045.0",
     "@aws-sdk/client-ec2": "^3.1045.0",
+    "@aws-sdk/client-iam": "^3.1045.0",
     "@aws-sdk/client-lambda": "^3.1045.0",
     "@aws-sdk/client-s3": "^3.1045.0",
     "@aws-sdk/client-sns": "^3.1045.0",

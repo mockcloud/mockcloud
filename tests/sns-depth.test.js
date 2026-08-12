@@ -7,7 +7,8 @@ import { describe, it, beforeAll, afterAll, beforeEach } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   CreateTopicCommand, SubscribeCommand, PublishCommand, PublishBatchCommand,
-  SetSubscriptionAttributesCommand,
+  SetSubscriptionAttributesCommand, GetTopicAttributesCommand,
+  TagResourceCommand, UntagResourceCommand, ListTagsForResourceCommand,
 } from '@aws-sdk/client-sns';
 import { CreateQueueCommand, GetQueueAttributesCommand, ReceiveMessageCommand } from '@aws-sdk/client-sqs';
 import { startServer } from './helpers/server.js';
@@ -127,5 +128,25 @@ describe('SNS messaging depth', () => {
       return seen.size === 3;
     });
     assert.deepEqual([...seen].sort(), ['first', 'second', 'third']);
+  });
+
+  it('GetTopicAttributes always returns valid-JSON Policy, and Tags persist via TagResource/UntagResource', async () => {
+    // Regression coverage: GetTopicAttributes never defaulted Policy, so any
+    // client that JSON-parses it (the Terraform AWS provider does, on every
+    // read) failed with "unexpected end of JSON input" — and
+    // TagResource/UntagResource/ListTagsForResource weren't routed or
+    // implemented at all, breaking every read-back of a tagged topic.
+    const TopicArn = await makeTopic('tagged-topic');
+
+    const attrs = await sns.send(new GetTopicAttributesCommand({ TopicArn }));
+    assert.doesNotThrow(() => JSON.parse(attrs.Attributes.Policy), 'Policy must always be valid JSON');
+
+    await sns.send(new TagResourceCommand({ ResourceArn: TopicArn, Tags: [{ Key: 'env', Value: 'test' }] }));
+    const listed = await sns.send(new ListTagsForResourceCommand({ ResourceArn: TopicArn }));
+    assert.deepEqual(listed.Tags, [{ Key: 'env', Value: 'test' }]);
+
+    await sns.send(new UntagResourceCommand({ ResourceArn: TopicArn, TagKeys: ['env'] }));
+    const afterUntag = await sns.send(new ListTagsForResourceCommand({ ResourceArn: TopicArn }));
+    assert.deepEqual(afterUntag.Tags, []);
   });
 });

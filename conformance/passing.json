@@ -1,4 +1,5 @@
 [
+  "apigatewayv2.test.js",
   "audit-fixes.test.js",
   "bedrock.test.js",
   "cloudwatch.test.js",
@@ -8,6 +9,7 @@
   "ec2.test.js",
   "error-boundary.test.js",
   "eventbridge-schedule.test.js",
+  "iam-instance-profile.test.js",
   "iam-policy-soft.test.js",
   "iam-policy.test.js",
   "lambda-depth.test.js",

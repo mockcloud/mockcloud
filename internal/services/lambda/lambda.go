@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +66,16 @@ func New(st *store.Store, cfg *config.Config) *Service {
 }
 
 func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
-	parts := strings.FieldsFunc(r.URL.EscapedPath(), func(c rune) bool { return c == '/' })
+	path := r.URL.EscapedPath()
+	// /2017-03-31/tags/{arn} — the ARN itself contains colons (never slashes),
+	// so it's pulled off the raw path rather than through the /:parts split
+	// below (which assumes the /2015-03-31/functions/... shape).
+	if strings.HasPrefix(path, "/2017-03-31/tags/") {
+		l.handleTags(w, r, strings.TrimPrefix(path, "/2017-03-31/tags/"))
+		return
+	}
+
+	parts := strings.FieldsFunc(path, func(c rune) bool { return c == '/' })
 	// /2015-03-31/functions[/:name[/invocations|code]]
 	var fnName, action string
 	if len(parts) > 2 {
@@ -143,11 +153,19 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			if layers == nil {
 				layers = []any{}
 			}
+			tags := map[string]string{}
+			if tm, ok := payload["Tags"].(map[string]any); ok {
+				for k, v := range tm {
+					if sv, ok := v.(string); ok {
+						tags[k] = sv
+					}
+				}
+			}
 			fn := &state.LambdaFn{
 				Name: name, Runtime: runtime, Handler: handlerName,
 				Role: httpapi.Str(payload, "Role"), Memory: memory, Timeout: timeout,
 				Env: env, Layers: layers, Code: decodeUploadedCode(payload["Code"]),
-				Created: state.NowMs(), Logs: []state.LogLine{},
+				Created: state.NowMs(), Logs: []state.LogLine{}, Tags: tags,
 			}
 			s.Lambda.Functions[name] = fn
 			created = fnConfig(fn)
@@ -161,19 +179,24 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	// ── Get function ────────────────────────────────────────────────────
 	case r.Method == "GET" && fnName != "" && action == "":
 		var cfg map[string]any
+		var tags map[string]string
 		l.st.With(func(s *state.State) {
 			if fn := s.Lambda.Functions[fnName]; fn != nil {
 				cfg = fnConfig(fn)
+				tags = fn.Tags
 			}
 		})
 		if cfg == nil {
 			respond.ErrorJSON(w, 404, "ResourceNotFoundException", "Function not found: "+fnName)
 			return
 		}
+		if tags == nil {
+			tags = map[string]string{}
+		}
 		respond.JSON(w, 200, map[string]any{
 			"Configuration": cfg,
 			"Code":          map[string]any{"Location": "http://localhost:4566/lambda-code/" + fnName + ".zip"},
-			"Tags":          map[string]any{},
+			"Tags":          tags,
 		})
 
 	// ── Delete function ─────────────────────────────────────────────────
@@ -338,6 +361,91 @@ func (l *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	}
 }
 
+// handleTags serves TagResource/ListTags/UntagResource (/2017-03-31/tags/{arn}).
+// Neither the Node reference nor the original Go port ever implemented these —
+// harmless on a single clean `terraform apply` (nothing reconciles tags yet),
+// but any Terraform provider refresh/re-apply against an already-created
+// function detects the (previously always-empty) tags as drifted and calls
+// TagResource to fix it, which 400s with a non-JSON body today.
+func (l *Service) handleTags(w http.ResponseWriter, r *httpapi.Request, rawArn string) {
+	arn := rawArn
+	if v, err := url.PathUnescape(rawArn); err == nil {
+		arn = v
+	}
+	parts := strings.Split(arn, ":")
+	fnName := parts[len(parts)-1]
+
+	switch r.Method {
+	case "GET": // ListTags
+		var tags map[string]string
+		var found bool
+		l.st.With(func(s *state.State) {
+			fn := s.Lambda.Functions[fnName]
+			if fn == nil {
+				return
+			}
+			found = true
+			tags = fn.Tags
+		})
+		if !found {
+			respond.ErrorJSON(w, 404, "ResourceNotFoundException", "Function not found: "+fnName)
+			return
+		}
+		if tags == nil {
+			tags = map[string]string{}
+		}
+		respond.JSON(w, 200, map[string]any{"Tags": tags})
+
+	case "POST": // TagResource — merges given keys into the existing tag set
+		payload := r.JSONBody()
+		var found bool
+		l.st.With(func(s *state.State) {
+			fn := s.Lambda.Functions[fnName]
+			if fn == nil {
+				return
+			}
+			found = true
+			if fn.Tags == nil {
+				fn.Tags = map[string]string{}
+			}
+			if tm, ok := payload["Tags"].(map[string]any); ok {
+				for k, v := range tm {
+					if sv, ok := v.(string); ok {
+						fn.Tags[k] = sv
+					}
+				}
+			}
+		})
+		if !found {
+			respond.ErrorJSON(w, 404, "ResourceNotFoundException", "Function not found: "+fnName)
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	case "DELETE": // UntagResource — ?tagKeys=a&tagKeys=b
+		tagKeys := r.Query["tagKeys"]
+		var found bool
+		l.st.With(func(s *state.State) {
+			fn := s.Lambda.Functions[fnName]
+			if fn == nil {
+				return
+			}
+			found = true
+			for _, k := range tagKeys {
+				delete(fn.Tags, k)
+			}
+		})
+		if !found {
+			respond.ErrorJSON(w, 404, "ResourceNotFoundException", "Function not found: "+fnName)
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	default:
+		respond.ErrorJSON(w, 400, "UnknownOperation", "Unknown Lambda tags operation: "+r.Method)
+	}
+}
+
 // anyMap passes a parsed JSON body straight through (decodeUploadedCode's
 // payload IS the Code document on PUT /code, unlike CreateFunction where it
 // nests under payload.Code).
@@ -368,6 +476,134 @@ func (l *Service) RegisterUIRoutes(add func(method, pattern string, h func(http.
 			}
 		})
 		respond.JSON(w, 200, map[string]any{"functions": fns})
+	})
+
+	// Detail — was entirely unregistered: the console's LambdaDetail page
+	// called this on every open and silently got a 404 (via the S3 handler's
+	// default fall-through, since /mockcloud/* control-plane paths that don't
+	// match a registered route aren't rejected up front), which its
+	// .catch(()=>{}) swallowed, leaving the page stuck on "Loading…" forever.
+	add("GET", "/mockcloud/lambda/functions/:name", func(w http.ResponseWriter, r *httpapi.Request) {
+		name := r.Params["name"]
+		var detail map[string]any
+		l.st.With(func(s *state.State) {
+			fn := s.Lambda.Functions[name]
+			if fn == nil {
+				return
+			}
+			var lastInvoked any
+			if fn.LastInvoked != nil {
+				lastInvoked = *fn.LastInvoked
+			}
+			detail = map[string]any{
+				"name": fn.Name, "runtime": fn.Runtime, "handler": fn.Handler,
+				"memory": fn.Memory, "timeout": fn.Timeout, "env": fn.Env,
+				"invocations": fn.Invocations, "errors": fn.Errors,
+				"created": fn.Created, "lastInvoked": lastInvoked,
+				"logs": fn.Logs,
+			}
+		})
+		if detail == nil {
+			respond.ErrorJSON(w, 404, "NotFound", "Function not found: "+name)
+			return
+		}
+		respond.JSON(w, 200, detail)
+	})
+
+	// Create — also unregistered; the console's "Create function" button
+	// posted here with lowercase console-shaped fields (not the AWS API's
+	// PascalCase CreateFunction body).
+	add("POST", "/mockcloud/lambda/functions", func(w http.ResponseWriter, r *httpapi.Request) {
+		body := r.ParsedBody
+		name := httpapi.Str(body, "name")
+		if name == "" {
+			respond.ErrorJSON(w, 400, "ValidationError", "name is required")
+			return
+		}
+		runtime := httpapi.Str(body, "runtime")
+		if runtime == "" {
+			runtime = "nodejs20.x"
+		}
+		handlerName := httpapi.Str(body, "handler")
+		if handlerName == "" {
+			handlerName = "index.handler"
+		}
+		memory, ok := httpapi.Num(body, "memory")
+		if !ok {
+			memory = 128
+		}
+		var conflict bool
+		var created map[string]any
+		l.st.With(func(s *state.State) {
+			if s.Lambda.Functions[name] != nil {
+				conflict = true
+				return
+			}
+			fn := &state.LambdaFn{
+				Name: name, Runtime: runtime, Handler: handlerName,
+				Memory: memory, Timeout: 3, Env: map[string]string{}, Layers: []any{},
+				Created: state.NowMs(), Logs: []state.LogLine{}, Tags: map[string]string{},
+			}
+			s.Lambda.Functions[name] = fn
+			created = map[string]any{
+				"name": fn.Name, "runtime": fn.Runtime, "handler": fn.Handler,
+				"memory": fn.Memory, "timeout": fn.Timeout, "created": fn.Created,
+			}
+		})
+		if conflict {
+			respond.ErrorJSON(w, 409, "ConflictError", "Function already exists: "+name)
+			return
+		}
+		respond.JSON(w, 201, created)
+	})
+
+	// Delete — also unregistered; the list view's "Remove" button 404'd (via
+	// S3's fall-through) on every click.
+	add("DELETE", "/mockcloud/lambda/functions/:name", func(w http.ResponseWriter, r *httpapi.Request) {
+		name := r.Params["name"]
+		var found bool
+		l.st.With(func(s *state.State) {
+			if s.Lambda.Functions[name] != nil {
+				found = true
+				delete(s.Lambda.Functions, name)
+			}
+		})
+		if !found {
+			respond.ErrorJSON(w, 404, "NotFound", "Function not found: "+name)
+			return
+		}
+		respond.JSON(w, 200, map[string]any{"deleted": true, "name": name})
+	})
+
+	// Invoke — also unregistered; the detail page's "Test"/"Run test" buttons
+	// 404'd on every click.
+	add("POST", "/mockcloud/lambda/functions/:name/invoke", func(w http.ResponseWriter, r *httpapi.Request) {
+		name := r.Params["name"]
+		var exists bool
+		l.st.With(func(s *state.State) { exists = s.Lambda.Functions[name] != nil })
+		if !exists {
+			respond.ErrorJSON(w, 404, "NotFound", "Function not found: "+name)
+			return
+		}
+		eventPayload := string(respond.Marshal(r.ParsedBody))
+		start := state.NowMs()
+		outcome := l.Invoke(name, eventPayload, "console", "")
+		duration := state.NowMs() - start
+		var logs []state.LogLine
+		l.st.With(func(s *state.State) {
+			if fn := s.Lambda.Functions[name]; fn != nil {
+				logs = fn.Logs
+			}
+		})
+		if outcome.Error != "" {
+			respond.JSON(w, 200, map[string]any{"error": outcome.Error, "duration": duration, "logs": logs})
+			return
+		}
+		var response any
+		if err := jsonUnmarshalAny(outcome.Result, &response); err != nil {
+			response = outcome.Result
+		}
+		respond.JSON(w, 200, map[string]any{"response": response, "duration": duration, "logs": logs})
 	})
 }
 
@@ -546,7 +782,12 @@ func fnConfig(fn *state.LambdaFn) map[string]any {
 		"LoggingConfig": map[string]any{"LogFormat": "Text", "LogGroup": "/aws/lambda/" + fn.Name},
 		"State":           "Active",
 		"StateReasonCode": "Idle",
-		"LastModified":    state.ISO(fn.Created),
+		// LastUpdateStatus was missing entirely — Terraform's provider polls
+		// this after any UpdateFunctionConfiguration call and waits for
+		// "Successful"/"Failed" to stop; an always-empty value hung/failed
+		// that waiter on every re-apply against an already-created function.
+		"LastUpdateStatus": "Successful",
+		"LastModified":     state.ISO(fn.Created),
 		"CodeSize":        len(fn.Code),
 		"Version":         "$LATEST",
 		"_invocations":    fn.Invocations,

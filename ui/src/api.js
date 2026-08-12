@@ -123,6 +123,11 @@ export const api = {
   cloudwatch: {
     dashboard: () => get('/cloudwatch/dashboard'),
   },
+  apigatewayv2: {
+    apis: () => get('/apigatewayv2/apis'),
+    api: (id) => get(`/apigatewayv2/apis/${id}`),
+    delete: (id) => del(`/apigatewayv2/apis/${id}`),
+  },
   terminal: {
     create: () => post('/terminal/sessions', { type: 'cli' }),
     exec: (s, cmd) => post(`/terminal/sessions/${s}/exec`, { command: cmd }),

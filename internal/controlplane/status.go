@@ -23,7 +23,7 @@ var processStart = time.Now()
 var services = []string{
 	"s3", "dynamodb", "dynamodbstreams", "lambda", "iam", "sts",
 	"sns", "sqs", "secretsmanager", "ec2",
-	"events", "cloudwatch",
+	"events", "cloudwatch", "apigatewayv2",
 }
 
 func servicesMap() map[string]string {
@@ -97,6 +97,7 @@ func RegisterStatusRoutes(rt *Router, d Deps) {
 					"ebRules":           ebRules,
 					"cwMetrics":         len(st.CloudWatch.Metrics),
 					"trailEvents":       len(st.Trail),
+					"apiGateways":       len(st.ApiGatewayV2.Apis),
 				},
 			}
 		})

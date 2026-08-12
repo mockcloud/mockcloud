@@ -257,6 +257,12 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			`<routeTableSet><item><routeTableId>rtb-mock0001</routeTableId><vpcId>vpc-mockcloud1</vpcId></item></routeTableSet>`))
 	case "DescribeInstanceTypes":
 		svc.describeInstanceTypes(w, params)
+	case "AssociateIamInstanceProfile":
+		svc.associateIamInstanceProfile(w, params)
+	case "DisassociateIamInstanceProfile":
+		svc.disassociateIamInstanceProfile(w, params)
+	case "DescribeIamInstanceProfileAssociations":
+		svc.describeIamInstanceProfileAssociations(w, params)
 	default:
 		// Don't fake a 200 success for actions we don't implement — that
 		// silently breaks IaC (e.g. Terraform thinks a resource changed when
@@ -293,6 +299,10 @@ func (svc *Service) describeInstances(w http.ResponseWriter, params url.Values) 
 				publicBits = "<ipAddress>" + tmpl(i["publicIp"]) + "</ipAddress><dnsName>" + tmpl(i["id"]) + ".compute.amazonaws.com</dnsName>"
 				assocBits = "<association><publicIp>" + tmpl(i["publicIp"]) + "</publicIp></association>"
 			}
+			iamProfileBits := ""
+			if jsnum.Truthy(i["iamInstanceProfileArn"]) {
+				iamProfileBits = "<iamInstanceProfile><arn>" + tmpl(i["iamInstanceProfileArn"]) + "</arn><id>" + tmpl(i["iamInstanceProfileId"]) + "</id></iamInstanceProfile>"
+			}
 			reservations.WriteString(fmt.Sprintf(`<item>
           <reservationId>r-%s</reservationId>
           <ownerId>123456789012</ownerId>
@@ -315,6 +325,7 @@ func (svc *Service) describeInstances(w http.ResponseWriter, params url.Values) 
             <sourceDestCheck>true</sourceDestCheck>
             <groupSet/>
             <tagSet>%s</tagSet>
+            %s
             <networkInterfaceSet><item>
               <networkInterfaceId>eni-%s</networkInterfaceId>
               <subnetId>subnet-mock0001</subnetId>
@@ -327,7 +338,7 @@ func (svc *Service) describeInstances(w http.ResponseWriter, params url.Values) 
         </item>`,
 				state.RandomID(8), tmpl(i["id"]), tmpl(i["type"]), tmpl(i["ami"]),
 				stateCode(i["state"]), tmpl(i["state"]), tmpl(i["id"]), tmpl(i["privateIp"]),
-				publicBits, msToISO(i["launched"]), tagItems.String(),
+				publicBits, msToISO(i["launched"]), tagItems.String(), iamProfileBits,
 				state.RandomID(8), tmpl(i["privateIp"]), assocBits))
 		}
 	})
@@ -398,6 +409,22 @@ func (svc *Service) describeInstanceAttribute(w http.ResponseWriter, params url.
 		"<instanceId>"+instID+"</instanceId>"+valueXML))
 }
 
+// parseTagSpecificationTags parses TagSpecification.1.Tag.N.Key/.Value —
+// Terraform bundles every tag for a create call (RunInstances,
+// CreateSecurityGroup, ...) into a single TagSpecification block, distinct
+// from CreateTags' flat Tag.N.Key/.Value (no TagSpecification wrapper).
+func parseTagSpecificationTags(params url.Values) map[string]any {
+	tags := map[string]any{}
+	for i := 1; ; i++ {
+		k := params.Get(fmt.Sprintf("TagSpecification.1.Tag.%d.Key", i))
+		if k == "" {
+			break
+		}
+		tags[k] = params.Get(fmt.Sprintf("TagSpecification.1.Tag.%d.Value", i))
+	}
+	return tags
+}
+
 func (svc *Service) runInstances(w http.ResponseWriter, params url.Values) {
 	typ := params.Get("InstanceType")
 	if typ == "" {
@@ -416,14 +443,28 @@ func (svc *Service) runInstances(w http.ResponseWriter, params url.Values) {
 		maxCount = "1"
 	}
 	count := jsnum.ParseIntPrefix(maxCount) // parseInt: NaN → zero loop iterations
-	nameTag := params.Get("TagSpecification.1.Tag.1.Value")
-	if nameTag == "" {
-		nameTag = params.Get("TagSpecification.1.Tag.2.Value")
-	}
+	// Every tag Terraform sends used to be dropped except whichever value
+	// happened to land in Tag.1 or Tag.2 (a positional guess at "the name
+	// tag") — DescribeInstances then only ever echoed back that one synthetic
+	// Name tag, so any OTHER tag in the resource's config (e.g. managed-by)
+	// showed as permanently missing on every single refresh, forever.
+	tagsAtCreate := parseTagSpecificationTags(params)
+	nameTag, _ := tagsAtCreate["Name"].(string)
 	if nameTag == "" {
 		nameTag = "unnamed"
 	}
 	pubIP := params.Get("AssociatePublicIpAddress") != "false"
+	// IamInstanceProfile was never captured, so DescribeInstances never echoed
+	// it back — Terraform's aws_instance sees a fresh instance as "missing"
+	// the profile it just requested and tries to reconcile via
+	// AssociateIamInstanceProfile on every subsequent refresh, which wasn't
+	// implemented either (falls through to the S3 default handler, hanging
+	// the SDK's retry loop instead of erroring cleanly).
+	iamProfileArn := params.Get("IamInstanceProfile.Arn")
+	iamProfileName := params.Get("IamInstanceProfile.Name")
+	if iamProfileArn == "" && iamProfileName != "" {
+		iamProfileArn = state.IamArn("instance-profile/" + iamProfileName)
+	}
 	specs, ok := instanceTypes[typ]
 	if !ok {
 		specs = typeSpec{vcpu: 1, mem: 1}
@@ -454,6 +495,18 @@ func (svc *Service) runInstances(w http.ResponseWriter, params url.Values) {
 				"vcpu":      specs.vcpu, "mem": specs.mem,
 				"launched": float64(state.NowMs()),
 			}
+			if iamProfileArn != "" {
+				instance["iamInstanceProfileArn"] = iamProfileArn
+				instance["iamInstanceProfileId"] = "AIPA" + strings.ToUpper(state.RandomID(16))
+			}
+			if len(tagsAtCreate) > 0 {
+				instTags := map[string]any{}
+				for k, v := range tagsAtCreate {
+					instTags[k] = v
+				}
+				instTags["Name"] = name // per-instance suffix (-1, -2, ...) overrides the shared base tag
+				instance["tags"] = instTags
+			}
 			s.EC2.Instances[id] = instance
 			created = append(created, instance)
 		}
@@ -471,6 +524,78 @@ func (svc *Service) runInstances(w http.ResponseWriter, params url.Values) {
       </item>`, tmpl(i["id"]), tmpl(i["type"]), tmpl(i["ami"]), tmpl(i["privateIp"])))
 	}
 	respond.XML(w, 200, ec2Wrap("RunInstancesResponse", "<instancesSet>"+items.String()+"</instancesSet>"))
+}
+
+// iamAssociationInner — shared body between the single-association response
+// (AssociateIamInstanceProfile) and each list item
+// (DescribeIamInstanceProfileAssociations). Association IDs are derived
+// deterministically from the instance ID (iip-assoc-<id>) rather than
+// tracked in separate storage — real AWS allows only one profile per
+// instance, so there's never more than one association to distinguish.
+func iamAssociationInner(instID string, i map[string]any) string {
+	return "<associationId>iip-assoc-" + instID + "</associationId><instanceId>" + instID +
+		"</instanceId><iamInstanceProfile><arn>" + tmpl(i["iamInstanceProfileArn"]) + "</arn><id>" + tmpl(i["iamInstanceProfileId"]) +
+		"</id></iamInstanceProfile><state>associated</state>"
+}
+
+func (svc *Service) associateIamInstanceProfile(w http.ResponseWriter, params url.Values) {
+	instID := params.Get("InstanceId")
+	arn := params.Get("IamInstanceProfile.Arn")
+	name := params.Get("IamInstanceProfile.Name")
+	if arn == "" && name != "" {
+		arn = state.IamArn("instance-profile/" + name)
+	}
+	var found bool
+	var inner string
+	svc.st.With(func(s *state.State) {
+		inst := asMap(s.EC2.Instances[instID])
+		if inst == nil {
+			return
+		}
+		found = true
+		inst["iamInstanceProfileArn"] = arn
+		inst["iamInstanceProfileId"] = "AIPA" + strings.ToUpper(state.RandomID(16))
+		inner = iamAssociationInner(instID, inst)
+	})
+	if !found {
+		respond.XML(w, 400, ec2Wrap("ErrorResponse",
+			"<Errors><Error><Code>InvalidInstanceID.NotFound</Code><Message>Instance not found</Message></Error></Errors>"))
+		return
+	}
+	respond.XML(w, 200, ec2Wrap("AssociateIamInstanceProfileResponse", "<iamInstanceProfileAssociation>"+inner+"</iamInstanceProfileAssociation>"))
+}
+
+func (svc *Service) disassociateIamInstanceProfile(w http.ResponseWriter, params url.Values) {
+	assocID := params.Get("AssociationId")
+	instID := strings.TrimPrefix(assocID, "iip-assoc-")
+	var inner string
+	svc.st.With(func(s *state.State) {
+		inst := asMap(s.EC2.Instances[instID])
+		if inst == nil {
+			return
+		}
+		inner = "<associationId>" + assocID + "</associationId><instanceId>" + instID +
+			"</instanceId><iamInstanceProfile><arn>" + tmpl(inst["iamInstanceProfileArn"]) + "</arn><id>" + tmpl(inst["iamInstanceProfileId"]) +
+			"</id></iamInstanceProfile><state>disassociating</state>"
+		delete(inst, "iamInstanceProfileArn")
+		delete(inst, "iamInstanceProfileId")
+	})
+	respond.XML(w, 200, ec2Wrap("DisassociateIamInstanceProfileResponse", "<iamInstanceProfileAssociation>"+inner+"</iamInstanceProfileAssociation>"))
+}
+
+func (svc *Service) describeIamInstanceProfileAssociations(w http.ResponseWriter, params url.Values) {
+	var items strings.Builder
+	svc.st.With(func(s *state.State) {
+		for _, key := range sortedKeys(s.EC2.Instances) {
+			i := asMap(s.EC2.Instances[key])
+			if i == nil || !jsnum.Truthy(i["iamInstanceProfileArn"]) {
+				continue
+			}
+			items.WriteString("<item>" + iamAssociationInner(tmpl(i["id"]), i) + "</item>")
+		}
+	})
+	respond.XML(w, 200, ec2Wrap("DescribeIamInstanceProfileAssociationsResponse",
+		"<iamInstanceProfileAssociationSet>"+items.String()+"</iamInstanceProfileAssociationSet>"))
 }
 
 func (svc *Service) terminateInstances(w http.ResponseWriter, params url.Values) {
@@ -539,7 +664,7 @@ func (svc *Service) createSecurityGroup(w http.ResponseWriter, params url.Values
 			"name":         formVal(params, "GroupName"),
 			"description":  formVal(params, "GroupDescription"),
 			"vpcId":        vpcID,
-			"tags":         map[string]any{},
+			"tags":         parseTagSpecificationTags(params),
 			"ingressRules": []any{},
 			"egressRules":  []any{},
 		}

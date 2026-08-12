@@ -32,6 +32,7 @@ type State struct {
 	Bedrock         *BedrockState     `json:"bedrock"`
 	StepFunctions   *SFNState         `json:"stepfunctions"`
 	SES             *SESState         `json:"ses"`
+	ApiGatewayV2    *ApiGatewayV2State `json:"apigatewayv2"`
 
 	Trail    []map[string]any `json:"trail"`
 	TrailMax int              `json:"trailMax"`
@@ -146,6 +147,9 @@ type LambdaFn struct {
 	Created     int64             `json:"created"`
 	LastInvoked *int64            `json:"lastInvoked"` // null until first invoke
 	Logs        []LogLine         `json:"logs"`
+	// Tags is new — neither the Node reference nor the original Go port ever
+	// supported Lambda tagging (confirmed: no TagResource/ListTags in either).
+	Tags map[string]string `json:"tags,omitempty"`
 }
 
 type LogLine struct {
@@ -165,6 +169,13 @@ type IAMState struct {
 	// UserName for SigV4 principal resolution (M9). omitempty matches the
 	// absent-until-created snapshot shape.
 	AccessKeyOwners map[string]string `json:"accessKeyOwners,omitempty"`
+	// InstanceProfiles is new — CreateInstanceProfile/GetInstanceProfile/
+	// AddRoleToInstanceProfile/RemoveRoleFromInstanceProfile/
+	// DeleteInstanceProfile were never implemented at all (confirmed: no case
+	// in iam.go's Handler switch, and none of these actions were even routed
+	// there via dispatch.go's iamActions set), which broke every
+	// aws_iam_instance_profile resource.
+	InstanceProfiles map[string]any `json:"instanceProfiles"`
 }
 
 type SNSState struct {
@@ -178,6 +189,10 @@ type Topic struct {
 	Published     int64             `json:"published"`
 	Subscriptions []*Subscription   `json:"subscriptions"`
 	Attributes    map[string]string `json:"attributes"`
+	// Tags is separate from Attributes — SNS treats resource tags and topic
+	// attributes as two distinct concepts with their own API surface
+	// (TagResource/UntagResource/ListTagsForResource vs. Set/GetTopicAttributes).
+	Tags map[string]string `json:"tags,omitempty"`
 }
 
 type Subscription struct {
@@ -300,6 +315,14 @@ type LogGroup struct {
 	Arn     string                `json:"arn"`
 	Created int64                 `json:"created"`
 	Streams map[string]*LogStream `json:"streams"`
+	// RetentionInDays is new — PutRetentionPolicy/DeleteRetentionPolicy were
+	// never implemented (confirmed: no case in logs.go's Handler switch),
+	// which 400'd every Terraform aws_cloudwatch_log_group with a
+	// retention_in_days set. nil until PutRetentionPolicy is called.
+	RetentionInDays *int `json:"retentionInDays,omitempty"`
+	// Tags is new — TagResource/UntagResource/ListTagsForResource were never
+	// implemented either, which 400'd every read-back of a tagged log group.
+	Tags map[string]string `json:"tags,omitempty"`
 }
 
 type LogStream struct {
@@ -338,6 +361,55 @@ type SESState struct {
 	ReceiptRules []map[string]any `json:"receiptRules"`
 }
 
+// ApiGatewayV2State is new (no Node-era shape to preserve — the old Node
+// prototype was deleted before the Go migration and never restored). Field
+// tags follow the real AWS API Gateway v2 wire shape directly (camelCase,
+// unlike most other AWS APIs mocked here) so response builders can reuse
+// these structs verbatim instead of re-mapping field names.
+type ApiGatewayV2State struct {
+	Apis map[string]*Api `json:"apis"`
+}
+
+type Api struct {
+	ApiId                     string                  `json:"apiId"`
+	Name                      string                  `json:"name"`
+	ProtocolType              string                  `json:"protocolType"`
+	ApiEndpoint               string                  `json:"apiEndpoint"`
+	RouteSelectionExpression  string                  `json:"routeSelectionExpression"`
+	ApiKeySelectionExpression string                  `json:"apiKeySelectionExpression"`
+	DisableExecuteApiEndpoint bool                    `json:"disableExecuteApiEndpoint"`
+	Tags                      map[string]string       `json:"tags"`
+	Created                   int64                   `json:"created"`
+	Integrations              map[string]*Integration `json:"integrations"`
+	Routes                    map[string]*Route       `json:"routes"`
+	Stages                    map[string]*Stage       `json:"stages"` // keyed by StageName
+}
+
+type Integration struct {
+	IntegrationId        string `json:"integrationId"`
+	IntegrationType      string `json:"integrationType"`
+	IntegrationUri       string `json:"integrationUri"`
+	IntegrationMethod    string `json:"integrationMethod"`
+	PayloadFormatVersion string `json:"payloadFormatVersion"`
+	ConnectionType       string `json:"connectionType"`
+	TimeoutInMillis      int    `json:"timeoutInMillis"`
+}
+
+type Route struct {
+	RouteId           string `json:"routeId"`
+	RouteKey          string `json:"routeKey"`
+	Target            string `json:"target"` // "integrations/{integrationId}"
+	AuthorizationType string `json:"authorizationType"`
+	ApiKeyRequired    bool   `json:"apiKeyRequired"`
+}
+
+type Stage struct {
+	StageName    string `json:"stageName"`
+	AutoDeploy   bool   `json:"autoDeploy"`
+	DeploymentId string `json:"deploymentId"`
+	Created      int64  `json:"created"`
+}
+
 // ── factories (must return fresh values — reset re-applies them) ────────────
 
 // ServiceKeys in Node's SERVICE_KEYS order — the snapshot key order and the
@@ -345,7 +417,7 @@ type SESState struct {
 var ServiceKeys = []string{
 	"s3", "dynamodb", "lambda", "iam", "sns", "sqs", "secretsmanager", "ec2",
 	"eventbridge", "dynamodbstreams", "cloudwatch", "logs", "bedrock",
-	"stepfunctions", "ses",
+	"stepfunctions", "ses", "apigatewayv2",
 }
 
 func NewS3() *S3State { return &S3State{Buckets: map[string]*Bucket{}} }
@@ -358,6 +430,7 @@ func NewIAM() *IAMState {
 		Users: map[string]any{}, Roles: map[string]any{}, Policies: map[string]any{},
 		AccessKeys:       map[string]string{"local": "local", "test": "test"},
 		IdentityPolicies: map[string]any{},
+		InstanceProfiles: map[string]any{},
 	}
 }
 func NewSNS() *SNSState     { return &SNSState{Topics: map[string]*Topic{}} }
@@ -393,6 +466,7 @@ func NewSFN() *SFNState {
 func NewSES() *SESState {
 	return &SESState{Emails: []map[string]any{}, Identities: map[string]any{}, Sent: 0, ReceiptRules: []map[string]any{}}
 }
+func NewApiGatewayV2() *ApiGatewayV2State { return &ApiGatewayV2State{Apis: map[string]*Api{}} }
 
 func New() *State {
 	return &State{
@@ -400,7 +474,7 @@ func New() *State {
 		SNS: NewSNS(), SQS: NewSQS(), SecretsManager: NewSecrets(), EC2: NewEC2(),
 		EventBridge: NewEventBridge(), DynamoDBStreams: NewDDBStreams(),
 		CloudWatch: NewCloudWatch(), Logs: NewLogs(), Bedrock: NewBedrock(),
-		StepFunctions: NewSFN(), SES: NewSES(),
+		StepFunctions: NewSFN(), SES: NewSES(), ApiGatewayV2: NewApiGatewayV2(),
 		Trail: []map[string]any{}, TrailMax: 5000,
 	}
 }
@@ -451,6 +525,8 @@ func (s *State) resetOne(k string) {
 		s.StepFunctions = NewSFN()
 	case "ses":
 		s.SES = NewSES()
+	case "apigatewayv2":
+		s.ApiGatewayV2 = NewApiGatewayV2()
 	}
 }
 

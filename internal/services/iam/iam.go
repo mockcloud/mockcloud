@@ -240,8 +240,133 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 		respond.XML(w, 200, wrap("ListRoleTagsResponse", "ListRoleTagsResult",
 			"<Tags></Tags><IsTruncated>false</IsTruncated>"))
 	case "ListInstanceProfilesForRole":
+		roleName := params.Get("RoleName")
+		var members strings.Builder
+		svc.st.With(func(s *state.State) {
+			for _, k := range sortedKeys(s.IAM.InstanceProfiles) {
+				p := asMap(s.IAM.InstanceProfiles[k])
+				if p == nil {
+					continue
+				}
+				for _, rn := range asSlice(p["roles"]) {
+					if jsnum.ToString(rn) == roleName {
+						members.WriteString("<member>" + instanceProfileInnerXML(p, s.IAM.Roles) + "</member>")
+						break
+					}
+				}
+			}
+		})
 		respond.XML(w, 200, wrap("ListInstanceProfilesForRoleResponse", "ListInstanceProfilesForRoleResult",
-			"<InstanceProfiles></InstanceProfiles><IsTruncated>false</IsTruncated>"))
+			"<InstanceProfiles>"+members.String()+"</InstanceProfiles><IsTruncated>false</IsTruncated>"))
+
+	// ── Instance profiles — CreateInstanceProfile/GetInstanceProfile/
+	// AddRoleToInstanceProfile/RemoveRoleFromInstanceProfile/
+	// DeleteInstanceProfile were never implemented at all, which broke every
+	// aws_iam_instance_profile resource (fell through to the S3 default
+	// handler: 200 with an S3-shaped body, "CreateInstanceProfileResult node
+	// not found"). ──────────────────────────────────────────────────────────
+	case "CreateInstanceProfile":
+		name := params.Get("InstanceProfileName")
+		if name == "" {
+			respond.ErrorXML(w, 400, "ValidationError", "InstanceProfileName is required")
+			return
+		}
+		var exists bool
+		var xmlBody string
+		svc.st.With(func(s *state.State) {
+			if s.IAM.InstanceProfiles[name] != nil {
+				exists = true
+				return
+			}
+			path := params.Get("Path")
+			if path == "" {
+				path = "/"
+			}
+			profile := map[string]any{
+				"name": name, "arn": state.IamArn("instance-profile" + path + name),
+				"instanceProfileId": "AIPA" + strings.ToUpper(state.RandomID(16)),
+				"path":              path, "created": float64(state.NowMs()), "roles": []any{},
+			}
+			s.IAM.InstanceProfiles[name] = profile
+			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/CreateInstanceProfile/" + name, "status": 200, "latency": 2})
+			xmlBody = instanceProfileXML(profile, s.IAM.Roles)
+		})
+		if exists {
+			respond.ErrorXML(w, 409, "EntityAlreadyExists", "Instance profile "+name+" already exists")
+			return
+		}
+		respond.XML(w, 200, wrap("CreateInstanceProfileResponse", "CreateInstanceProfileResult", xmlBody))
+
+	case "GetInstanceProfile":
+		name := params.Get("InstanceProfileName")
+		var xmlBody string
+		var found bool
+		svc.st.With(func(s *state.State) {
+			p := asMap(s.IAM.InstanceProfiles[name])
+			if p == nil {
+				return
+			}
+			found = true
+			xmlBody = instanceProfileXML(p, s.IAM.Roles)
+		})
+		if !found {
+			respond.ErrorXML(w, 404, "NoSuchEntity", "Instance profile "+name+" not found")
+			return
+		}
+		respond.XML(w, 200, wrap("GetInstanceProfileResponse", "GetInstanceProfileResult", xmlBody))
+
+	case "AddRoleToInstanceProfile":
+		profileName := params.Get("InstanceProfileName")
+		roleName := params.Get("RoleName")
+		var missingProfile, missingRole bool
+		svc.st.With(func(s *state.State) {
+			p := asMap(s.IAM.InstanceProfiles[profileName])
+			if p == nil {
+				missingProfile = true
+				return
+			}
+			if s.IAM.Roles[roleName] == nil {
+				missingRole = true
+				return
+			}
+			// Real AWS allows exactly one role per instance profile.
+			p["roles"] = []any{roleName}
+			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/AddRoleToInstanceProfile/" + profileName, "status": 200, "latency": 1})
+		})
+		if missingProfile {
+			respond.ErrorXML(w, 404, "NoSuchEntity", "Instance profile "+profileName+" not found")
+			return
+		}
+		if missingRole {
+			respond.ErrorXML(w, 404, "NoSuchEntity", "Role "+roleName+" not found")
+			return
+		}
+		respond.XML(w, 200, wrap("AddRoleToInstanceProfileResponse", "", ""))
+
+	case "RemoveRoleFromInstanceProfile":
+		profileName := params.Get("InstanceProfileName")
+		roleName := params.Get("RoleName")
+		svc.st.With(func(s *state.State) {
+			if p := asMap(s.IAM.InstanceProfiles[profileName]); p != nil {
+				kept := []any{}
+				for _, rn := range asSlice(p["roles"]) {
+					if jsnum.ToString(rn) != roleName {
+						kept = append(kept, rn)
+					}
+				}
+				p["roles"] = kept
+			}
+			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/RemoveRoleFromInstanceProfile/" + profileName, "status": 200, "latency": 1})
+		})
+		respond.XML(w, 200, wrap("RemoveRoleFromInstanceProfileResponse", "", ""))
+
+	case "DeleteInstanceProfile":
+		name := params.Get("InstanceProfileName")
+		svc.st.With(func(s *state.State) {
+			delete(s.IAM.InstanceProfiles, name)
+			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/DeleteInstanceProfile/" + name, "status": 200, "latency": 1})
+		})
+		respond.XML(w, 200, wrap("DeleteInstanceProfileResponse", "", ""))
 	case "AttachRolePolicy":
 		name := params.Get("RoleName")
 		var found bool
@@ -405,7 +530,49 @@ func asSlice(v any) []any {
 	return s
 }
 
-func roleXML(r map[string]any) string {
+// instanceProfileInnerXML is the shared field set between a single
+// InstanceProfile result (wrapped in <InstanceProfile>...</InstanceProfile> by
+// instanceProfileXML) and an InstanceProfile appearing as a list item (wrapped
+// in <member>...</member> by ListInstanceProfilesForRole) — the same
+// list-serialization split as roleXML/roleInnerXML. Reusing
+// instanceProfileXML's <InstanceProfile>-wrapped output directly inside a
+// list produces the wrong element name for a list item, which the AWS SDK's
+// XML parser silently treats as zero matches rather than an error.
+func instanceProfileInnerXML(p map[string]any, allRoles map[string]any) string {
+	var rolesXML strings.Builder
+	for _, rn := range asSlice(p["roles"]) {
+		if role := asMap(allRoles[jsnum.ToString(rn)]); role != nil {
+			rolesXML.WriteString("<member>" + roleInnerXML(role) + "</member>")
+		}
+	}
+	created := state.ISO(int64(jsnum.ToNumber(p["created"])))
+	path := "/"
+	if jsnum.Truthy(p["path"]) {
+		path = jsnum.ToString(p["path"])
+	}
+	instanceProfileID := "AIPA0000000000000000"
+	if jsnum.Truthy(p["instanceProfileId"]) {
+		instanceProfileID = jsnum.ToString(p["instanceProfileId"])
+	}
+	return "<InstanceProfileId>" + respond.EscapeXML(instanceProfileID) + "</InstanceProfileId>" +
+		"<Roles>" + rolesXML.String() + "</Roles>" +
+		"<InstanceProfileName>" + esc(p["name"]) + "</InstanceProfileName>" +
+		"<Path>" + respond.EscapeXML(path) + "</Path>" +
+		"<Arn>" + esc(p["arn"]) + "</Arn>" +
+		"<CreateDate>" + created + "</CreateDate>"
+}
+
+func instanceProfileXML(p map[string]any, allRoles map[string]any) string {
+	return "<InstanceProfile>" + instanceProfileInnerXML(p, allRoles) + "</InstanceProfile>"
+}
+
+// roleInnerXML is the shared field set between a single Role result
+// (wrapped in <Role>...</Role> by roleXML) and a Role appearing as a list
+// item (wrapped in <member>...</member> — see instanceProfileXML). AWS's
+// list-serialization convention always uses the generic <member> wrapper for
+// list items, never the type name, so the two contexts need different
+// wrapping around the same fields.
+func roleInnerXML(r map[string]any) string {
 	trust := ""
 	if jsnum.Truthy(r["trustPolicy"]) {
 		trust = esc(r["trustPolicy"])
@@ -419,14 +586,16 @@ func roleXML(r map[string]any) string {
 	if jsnum.Truthy(r["path"]) {
 		path = jsnum.ToString(r["path"])
 	}
-	return "<Role>" +
-		"<RoleName>" + esc(r["name"]) + "</RoleName>" +
+	return "<RoleName>" + esc(r["name"]) + "</RoleName>" +
 		"<RoleId>" + respond.EscapeXML(roleID) + "</RoleId>" +
 		"<Arn>" + esc(r["arn"]) + "</Arn>" +
 		"<Path>" + respond.EscapeXML(path) + "</Path>" +
 		"<CreateDate>" + created + "</CreateDate>" +
 		"<AssumeRolePolicyDocument>" + trust + "</AssumeRolePolicyDocument>" +
 		"<MaxSessionDuration>3600</MaxSessionDuration>" +
-		"<RoleLastUsed></RoleLastUsed>" +
-		"</Role>"
+		"<RoleLastUsed></RoleLastUsed>"
+}
+
+func roleXML(r map[string]any) string {
+	return "<Role>" + roleInnerXML(r) + "</Role>"
 }

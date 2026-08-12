@@ -41,10 +41,61 @@ func wrap(respTag, resultTag, inner string) string {
 		state.RandomID(36) + `</RequestId></ResponseMetadata></` + respTag + `>`
 }
 
+// defaultTopicPolicy mirrors real AWS's default SNS access policy shape
+// (Version/Id/Statement, allowing the topic owner's account full access) —
+// matches structurally, not byte-for-byte; callers only need valid,
+// parseable JSON, never a specific value.
+func defaultTopicPolicy(topicArn string) string {
+	return `{"Version":"2008-10-17","Id":"__default_policy_ID","Statement":[{"Sid":"__default_statement_ID","Effect":"Allow","Principal":{"AWS":"*"},"Action":["SNS:GetTopicAttributes","SNS:SetTopicAttributes","SNS:AddPermission","SNS:RemovePermission","SNS:DeleteTopic","SNS:Subscribe","SNS:ListSubscriptionsByTopic","SNS:Publish"],"Resource":"` + topicArn + `","Condition":{"StringEquals":{"AWS:SourceOwner":"` + account + `"}}}]}`
+}
+
 func attrEntriesXML(pairs [][2]string) string {
 	var sb strings.Builder
 	for _, p := range pairs {
 		sb.WriteString("<entry><key>" + respond.EscapeXML(p[0]) + "</key><value>" + respond.EscapeXML(p[1]) + "</value></entry>")
+	}
+	return sb.String()
+}
+
+// parseTagsMember parses AWS Query protocol's list-of-Tag-struct encoding —
+// Tags.member.N.Key / Tags.member.N.Value (1-indexed, capital Key/Value) —
+// used by CreateTopic/TagResource. Distinct from parseStringMap's
+// .entry.N.key/.value (used for the separate Attributes map).
+func parseTagsMember(params url.Values, prefix string) map[string]string {
+	out := map[string]string{}
+	for i := 1; ; i++ {
+		base := prefix + ".member." + strconv.Itoa(i)
+		keyVals, present := params[base+".Key"]
+		if !present {
+			break
+		}
+		out[keyVals[0]] = params.Get(base + ".Value")
+	}
+	return out
+}
+
+// parseTagKeysMember parses a flat list-of-strings — TagKeys.member.N.
+func parseTagKeysMember(params url.Values, prefix string) []string {
+	var out []string
+	for i := 1; ; i++ {
+		v, present := params[prefix+".member."+strconv.Itoa(i)]
+		if !present {
+			break
+		}
+		out = append(out, v[0])
+	}
+	return out
+}
+
+func tagMemberXML(tags map[string]string) string {
+	names := make([]string, 0, len(tags))
+	for k := range tags {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	for _, k := range names {
+		sb.WriteString("<member><Key>" + respond.EscapeXML(k) + "</Key><Value>" + respond.EscapeXML(tags[k]) + "</Value></member>")
 	}
 	return sb.String()
 }
@@ -71,11 +122,23 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	case "CreateTopic":
 		name := get("Name")
 		a := state.Arn("sns", name)
+		tagsAtCreate := parseTagsMember(params, "Tags")
 		svc.st.With(func(s *state.State) {
 			if s.SNS.Topics[a] == nil {
 				s.SNS.Topics[a] = &state.Topic{
 					Name: name, Arn: a, Created: state.NowMs(),
-					Subscriptions: []*state.Subscription{}, Attributes: map[string]string{},
+					Subscriptions: []*state.Subscription{},
+					Tags:          tagsAtCreate,
+					// Policy/EffectiveDeliveryPolicy were never defaulted —
+					// Terraform's aws_sns_topic resource always tries to
+					// json.Unmarshal these on every read, and an absent
+					// attribute (empty string) failed with "unexpected end of
+					// JSON input" on every refresh. Real AWS always returns a
+					// default access policy shaped like this one.
+					Attributes: map[string]string{
+						"Policy":                  defaultTopicPolicy(a),
+						"EffectiveDeliveryPolicy": `{"http":{"defaultHealthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"disableSubscriptionOverrides":false}}`,
+					},
 				}
 			}
 		})
@@ -146,6 +209,71 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			return
 		}
 		respond.XML(w, 200, wrap("SetTopicAttributesResponse", "SetTopicAttributesResult", ""))
+
+	// ── Resource tagging — separate from Attributes above; TagResource/
+	// UntagResource/ListTagsForResource were never implemented at all, which
+	// 400'd (routing) then 200'd-with-wrong-body (parsing) every read-back of
+	// a tagged topic. ──────────────────────────────────────────────────────
+	case "TagResource":
+		resourceArn := get("ResourceArn")
+		newTags := parseTagsMember(params, "Tags")
+		var missing bool
+		svc.st.With(func(s *state.State) {
+			t := s.SNS.Topics[resourceArn]
+			if t == nil {
+				missing = true
+				return
+			}
+			if t.Tags == nil {
+				t.Tags = map[string]string{}
+			}
+			for k, v := range newTags {
+				t.Tags[k] = v
+			}
+		})
+		if missing {
+			respond.ErrorXML(w, 404, "NotFound", "Resource not found")
+			return
+		}
+		respond.XML(w, 200, wrap("TagResourceResponse", "TagResourceResult", ""))
+
+	case "UntagResource":
+		resourceArn := get("ResourceArn")
+		keys := parseTagKeysMember(params, "TagKeys")
+		var missing bool
+		svc.st.With(func(s *state.State) {
+			t := s.SNS.Topics[resourceArn]
+			if t == nil {
+				missing = true
+				return
+			}
+			for _, k := range keys {
+				delete(t.Tags, k)
+			}
+		})
+		if missing {
+			respond.ErrorXML(w, 404, "NotFound", "Resource not found")
+			return
+		}
+		respond.XML(w, 200, wrap("UntagResourceResponse", "UntagResourceResult", ""))
+
+	case "ListTagsForResource":
+		resourceArn := get("ResourceArn")
+		var tags map[string]string
+		var missing bool
+		svc.st.With(func(s *state.State) {
+			t := s.SNS.Topics[resourceArn]
+			if t == nil {
+				missing = true
+				return
+			}
+			tags = t.Tags
+		})
+		if missing {
+			respond.ErrorXML(w, 404, "NotFound", "Resource not found")
+			return
+		}
+		respond.XML(w, 200, wrap("ListTagsForResourceResponse", "ListTagsForResourceResult", "<Tags>"+tagMemberXML(tags)+"</Tags>"))
 
 	case "Subscribe":
 		topicArn := get("TopicArn")

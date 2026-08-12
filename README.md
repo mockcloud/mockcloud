@@ -27,7 +27,7 @@ Then the features most teams actually reach for — S3 notifications, DynamoDB s
 Lambda triggers, the cross-service wiring that makes integration tests worth writing —
 drifted behind the paid **Pro** tier. The free Community edition kept shrinking.
 
-MockCloud is the unapologetically free alternative: **16 of the most-used AWS services**,
+MockCloud is the unapologetically free alternative: **17 of the most-used AWS services**,
 the cross-service plumbing that actually fires, and a visual console — all under the MIT
 license. No account, no auth token, no usage limits, no telemetry, no "upgrade to unlock."
 
@@ -46,7 +46,7 @@ to drop on any machine. Clone it, read it, hack on it.
 
 ## Supported services
 
-16 services, focused on depth over breadth.
+17 services, focused on depth over breadth.
 
 | Service | Status | What works |
 |---|:---:|---|
@@ -54,6 +54,7 @@ to drop on any machine. Clone it, read it, hack on it.
 | **DynamoDB** | ✅ | Tables, items, Query/Scan, **GSI & LSI** (KEYS_ONLY/INCLUDE/ALL projections), condition / update / filter / projection **expressions**, BatchWrite/Get, **TransactWriteItems / TransactGetItems** (atomic, ordered cancellation reasons) |
 | **DynamoDB Streams** | ✅ | INSERT / MODIFY / REMOVE records, Lambda triggers via event-source mappings |
 | **Lambda** | ✅ | Create / invoke / delete, zip upload, **real Node.js sandbox execution**, environment variables, timeout enforcement, layers, Get/Update function configuration, **SQS event-source mappings** (auto-poll + DLQ redrive), logs → CloudWatch Logs |
+| **API Gateway v2** | 🟡 | HTTP APIs — Create/Get/Delete Api/Integration/Route/Stage, **real request routing** (`$default` + exact `METHOD /path` route keys) that synchronously invokes a Lambda via **AWS_PROXY** (payload format 2.0) and proxies its response back, at `/_aws/execute-api/{apiId}/{stage}/...` |
 | **SQS** | ✅ | Standard **and FIFO** queues (message groups, content/id dedup, sequence numbers, ordered delivery), send/receive/delete/purge, **batch send/delete**, **ChangeMessageVisibility**, **long polling** (`WaitTimeSeconds`), **`DelaySeconds`**, **message attributes** + MD5, **DLQ / `RedrivePolicy`** + `ApproximateReceiveCount` |
 | **SNS** | ✅ | Topics, subscriptions, fan-out to SQS + Lambda, **`FilterPolicy`** (exact / `anything-but` / prefix / numeric / exists; attribute or body scope), **message attributes**, **`RawMessageDelivery`**, **`PublishBatch`**, subscription / topic attributes |
 | **EventBridge** | ✅ | Rules, targets, real fan-out to Lambda / SQS / SNS / **Step Functions**, **scheduled rules** (`rate(...)`, cron approximated) |
@@ -233,7 +234,7 @@ CI runs the full suite on every pull request (Node 18 & 20).
 
 ## Architecture
 
-MockCloud is a single Node process that runs two HTTP listeners. The `:4566` listener handles every AWS API call: it first tries the internal `/mockcloud/*` router (used by the console UI and tooling), then falls through to an AWS dispatcher that routes each call to one of 15 service handlers by `X-Amz-Target` header, `Action` parameter, or URL path. The `:4567` listener is a static file server for the prebuilt React console. All service state lives in a single in-memory `store`; S3 object bytes are additionally written to disk under `~/.mockcloud/s3/`.
+MockCloud is a single Node process that runs two HTTP listeners. The `:4566` listener handles every AWS API call: it first tries the internal `/mockcloud/*` router (used by the console UI and tooling), then falls through to an AWS dispatcher that routes each call to one of 16 service handlers by `X-Amz-Target` header, `Action` parameter, or URL path. The `:4567` listener is a static file server for the prebuilt React console. All service state lives in a single in-memory `store`; S3 object bytes are additionally written to disk under `~/.mockcloud/s3/`.
 
 ```mermaid
 flowchart LR
@@ -248,7 +249,7 @@ flowchart LR
         internal["/mockcloud/* router<br/>health · status · trail<br/>reset · export · import"]
         dispatcher["AWS dispatcher<br/>routes by target / action / path"]
 
-        subgraph services["service handlers (15)"]
+        subgraph services["service handlers (16)"]
             direction LR
             sns["SNS"]
             eb["EventBridge"]
@@ -257,6 +258,7 @@ flowchart LR
             sqs["SQS"]
             s3svc["S3"]
             ec2svc["EC2"]
+            apigw["API Gateway v2"]
             others["8 other handlers<br/>dynamodb · iam (incl. STS)<br/>secretsmanager · ses<br/>stepfunctions · cloudwatch<br/>cloudwatchlogs · bedrock"]
         end
 
@@ -283,6 +285,7 @@ flowchart LR
     eb -->|target| sqs
     eb -->|re-publish| sns
     ddbs -->|trigger| lambda
+    apigw -->|"AWS_PROXY invoke"| lambda
 
     s3svc <-->|persist / hydrate| disk
     others <-->|"persist / hydrate (dynamodb)"| ddbdisk

@@ -6,7 +6,7 @@ import {
   HomePage, EC2Page, S3Page, LambdaPage, DynamoPage,
   SNSPage, SQSPage, SecretsPage, IAMPage,
   WatchPage, TrailPage, BillingPage, TerminalPage,
-  EventBridgePage,
+  EventBridgePage, ApiGatewayV2Page,
 } from './pages/index.js';
 import { api } from './api.js';
 
@@ -70,6 +70,7 @@ export default function App() {
     secrets:     status?.stats?.secrets         || undefined,
     watch:       status?.stats?.cwMetrics       || undefined,
     trail:       trail.length                   || undefined,
+    apigatewayv2: status?.stats?.apiGateways    || undefined,
   };
 
   function renderPage() {
@@ -89,6 +90,7 @@ export default function App() {
       case 'billing':     return <BillingPage pushToast={pushToast} />;
       case 'terminal':    return <TerminalPage onBack={() => setPage('home')} />;
       case 'eventbridge': return <EventBridgePage {...p} />;
+      case 'apigatewayv2': return <ApiGatewayV2Page {...p} />;
       default:            return <HomePage {...p} trail={trail} setCurrent={setPage} />;
     }
   }

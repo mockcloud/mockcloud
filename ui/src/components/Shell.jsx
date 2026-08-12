@@ -115,6 +115,7 @@ const NAV = [
   { section:'Compute', items: [
     { id:'ec2',    label:'EC2',    icon: Icons.IconEC2 },
     { id:'lambda', label:'Lambda', icon: Icons.IconLambda },
+    { id:'apigatewayv2', label:'API Gateway', icon: Icons.IconCloud },
   ]},
   { section:'Storage', items: [
     { id:'s3', label:'S3', icon: Icons.IconS3 },

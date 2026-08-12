@@ -6,9 +6,13 @@ import { describe, it, beforeAll, afterAll, beforeEach } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   CreateFunctionCommand,
+  GetFunctionCommand,
   GetFunctionConfigurationCommand,
   UpdateFunctionConfigurationCommand,
   InvokeCommand,
+  TagResourceCommand,
+  ListTagsCommand,
+  UntagResourceCommand,
 } from '@aws-sdk/client-lambda';
 import { startServer } from './helpers/server.js';
 import { makeClients } from './helpers/aws.js';
@@ -59,5 +63,29 @@ describe('Lambda depth', () => {
       { Timeout: 1 });
     const out = await lambda.send(new InvokeCommand({ FunctionName: 'slow-fn' }));
     assert.ok(out.FunctionError, 'expected a FunctionError when the handler exceeds its timeout');
+  });
+
+  it('persists Tags set on CreateFunction and via TagResource/UntagResource', async () => {
+    // Regression coverage: TagResource/ListTags/UntagResource weren't
+    // implemented at all, and CreateFunction dropped the Tags field —
+    // invisible on a single clean apply, but any Terraform refresh/re-apply
+    // against an already-created tagged function tries to reconcile the
+    // (previously always-empty) tags via TagResource, which 400'd.
+    await createFn('tagged-fn', 'exports.handler = async () => 1;', { Tags: { env: 'test' } });
+
+    const got = await lambda.send(new GetFunctionCommand({ FunctionName: 'tagged-fn' }));
+    assert.deepEqual(got.Tags, { env: 'test' });
+
+    const arn = got.Configuration.FunctionArn;
+    const listed = await lambda.send(new ListTagsCommand({ Resource: arn }));
+    assert.deepEqual(listed.Tags, { env: 'test' });
+
+    await lambda.send(new TagResourceCommand({ Resource: arn, Tags: { owner: 'pbareth' } }));
+    const afterTag = await lambda.send(new ListTagsCommand({ Resource: arn }));
+    assert.deepEqual(afterTag.Tags, { env: 'test', owner: 'pbareth' });
+
+    await lambda.send(new UntagResourceCommand({ Resource: arn, TagKeys: ['env'] }));
+    const afterUntag = await lambda.send(new ListTagsCommand({ Resource: arn }));
+    assert.deepEqual(afterUntag.Tags, { owner: 'pbareth' });
   });
 });

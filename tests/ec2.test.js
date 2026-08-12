@@ -15,6 +15,9 @@ import {
   DescribeSubnetsCommand,
   RunInstancesCommand,
   DescribeInstancesCommand,
+  AssociateIamInstanceProfileCommand,
+  DisassociateIamInstanceProfileCommand,
+  DescribeIamInstanceProfileAssociationsCommand,
 } from '@aws-sdk/client-ec2';
 import { startServer } from './helpers/server.js';
 import { makeClients } from './helpers/aws.js';
@@ -51,6 +54,23 @@ describe('Security Groups', () => {
     assert.ok(found, 'created SG should appear in DescribeSecurityGroups');
     assert.equal(found.GroupName, 'my-sg');
     assert.equal(found.Description, 'desc');
+  });
+
+  it('CreateSecurityGroup with TagSpecifications stores and echoes every tag', async () => {
+    // CreateSecurityGroup used to hardcode an empty tag map, ignoring
+    // TagSpecifications entirely — every tagged SG showed perpetual
+    // tags_all drift on every single refresh, forever.
+    const { GroupId } = await ec2.send(new CreateSecurityGroupCommand({
+      GroupName: 'tagged-sg', Description: 'tagged',
+      TagSpecifications: [{
+        ResourceType: 'security-group',
+        Tags: [{ Key: 'managed-by', Value: 'terraform' }, { Key: 'env-id', Value: 'test-123' }],
+      }],
+    }));
+    const list = await ec2.send(new DescribeSecurityGroupsCommand({ GroupIds: [GroupId] }));
+    const tags = list.SecurityGroups[0].Tags;
+    assert.equal(tags.find(t => t.Key === 'managed-by')?.Value, 'terraform');
+    assert.equal(tags.find(t => t.Key === 'env-id')?.Value, 'test-123', 'every tag must survive, not just the first');
   });
 
   it('AuthorizeSecurityGroupIngress adds inbound rules', async () => {
@@ -203,5 +223,98 @@ describe('EC2 Instances (simulated mode)', () => {
     const list = await ec2.send(new DescribeInstancesCommand({}));
     const instances = list.Reservations.flatMap(r => r.Instances);
     assert.ok(instances.length >= 1, 'should have at least 1 instance');
+  });
+});
+
+// ── Tags ──────────────────────────────────────────────────────────────────────
+// RunInstances used to only ever capture a single positional tag value (a
+// guess at "the name tag" from Tag.1 or Tag.2), silently dropping every other
+// tag. That made Terraform see any additional tag as permanently missing on
+// every refresh — a real, repeated drift, not just a cosmetic gap.
+
+describe('EC2 Instance Tags', () => {
+  it('RunInstances stores every tag, not just one', async () => {
+    const { Instances } = await ec2.send(new RunInstancesCommand({
+      ImageId: 'ami-ubuntu-22', InstanceType: 't3.micro', MinCount: 1, MaxCount: 1,
+      TagSpecifications: [{
+        ResourceType: 'instance',
+        Tags: [{ Key: 'Name', Value: 'tagged-box' }, { Key: 'managed-by', Value: 'terraform' }],
+      }],
+    }));
+    const list = await ec2.send(new DescribeInstancesCommand({ InstanceIds: [Instances[0].InstanceId] }));
+    const tags = list.Reservations[0].Instances[0].Tags;
+    assert.equal(tags.find(t => t.Key === 'Name')?.Value, 'tagged-box');
+    assert.equal(tags.find(t => t.Key === 'managed-by')?.Value, 'terraform', 'non-Name tag must survive, not just the first/second one');
+  });
+
+  it('RunInstances with MaxCount > 1 gives each instance a distinct Name but shares other tags', async () => {
+    const { Instances } = await ec2.send(new RunInstancesCommand({
+      ImageId: 'ami-ubuntu-22', InstanceType: 't3.micro', MinCount: 2, MaxCount: 2,
+      TagSpecifications: [{
+        ResourceType: 'instance',
+        Tags: [{ Key: 'Name', Value: 'fleet' }, { Key: 'env', Value: 'test' }],
+      }],
+    }));
+    assert.equal(Instances.length, 2);
+    const list = await ec2.send(new DescribeInstancesCommand({
+      InstanceIds: Instances.map(i => i.InstanceId),
+    }));
+    const all = list.Reservations.flatMap(r => r.Instances);
+    const names = all.map(i => i.Tags.find(t => t.Key === 'Name')?.Value).sort();
+    assert.deepEqual(names, ['fleet-1', 'fleet-2'], 'each instance should get a distinct suffixed Name');
+    for (const inst of all) {
+      assert.equal(inst.Tags.find(t => t.Key === 'env')?.Value, 'test', 'shared tag should apply to every instance');
+    }
+  });
+});
+
+// ── IAM Instance Profiles ─────────────────────────────────────────────────────
+// RunInstances never captured IamInstanceProfile, so DescribeInstances never
+// echoed it back — Terraform saw a freshly-created instance as missing the
+// profile it just requested and retried AssociateIamInstanceProfile (also
+// unimplemented) in a loop that never resolved.
+
+describe('EC2 IAM Instance Profiles', () => {
+  it('RunInstances with IamInstanceProfile.Name is echoed back by DescribeInstances', async () => {
+    const { Instances } = await ec2.send(new RunInstancesCommand({
+      ImageId: 'ami-ubuntu-22', InstanceType: 't3.micro', MinCount: 1, MaxCount: 1,
+      IamInstanceProfile: { Name: 'web-profile' },
+    }));
+    const list = await ec2.send(new DescribeInstancesCommand({ InstanceIds: [Instances[0].InstanceId] }));
+    const profile = list.Reservations[0].Instances[0].IamInstanceProfile;
+    assert.ok(profile, 'IamInstanceProfile should be present on the instance');
+    assert.ok(profile.Arn.includes('instance-profile/web-profile'));
+    assert.match(profile.Id, /^AIPA/);
+  });
+
+  it('AssociateIamInstanceProfile / DescribeIamInstanceProfileAssociations / DisassociateIamInstanceProfile round-trip', async () => {
+    const { Instances } = await ec2.send(new RunInstancesCommand({
+      ImageId: 'ami-ubuntu-22', InstanceType: 't3.micro', MinCount: 1, MaxCount: 1,
+    }));
+    const instanceId = Instances[0].InstanceId;
+
+    const assoc = await ec2.send(new AssociateIamInstanceProfileCommand({
+      InstanceId: instanceId,
+      IamInstanceProfile: { Name: 'assoc-profile' },
+    }));
+    assert.ok(assoc.IamInstanceProfileAssociation.AssociationId);
+    assert.equal(assoc.IamInstanceProfileAssociation.State, 'associated');
+
+    const described = await ec2.send(new DescribeIamInstanceProfileAssociationsCommand({}));
+    const found = described.IamInstanceProfileAssociations.find(a => a.InstanceId === instanceId);
+    assert.ok(found, 'association should be listed');
+    assert.ok(found.IamInstanceProfile.Arn.includes('assoc-profile'));
+
+    await ec2.send(new DisassociateIamInstanceProfileCommand({
+      AssociationId: assoc.IamInstanceProfileAssociation.AssociationId,
+    }));
+
+    const afterList = await ec2.send(new DescribeIamInstanceProfileAssociationsCommand({}));
+    assert.ok(
+      !afterList.IamInstanceProfileAssociations.some(a => a.InstanceId === instanceId),
+      'association should be gone after disassociate'
+    );
+    const afterDescribe = await ec2.send(new DescribeInstancesCommand({ InstanceIds: [instanceId] }));
+    assert.equal(afterDescribe.Reservations[0].Instances[0].IamInstanceProfile, undefined);
   });
 });

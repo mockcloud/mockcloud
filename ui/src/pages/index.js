@@ -12,3 +12,4 @@ export { TrailPage        } from './TrailPage.jsx';
 export { TerminalPage     } from './TerminalPage.jsx';
 export { BillingPage      } from './BillingPage.jsx';
 export { EventBridgePage  } from './EventBridgePage.jsx';
+export { ApiGatewayV2Page } from './ApiGatewayV2Page.jsx';

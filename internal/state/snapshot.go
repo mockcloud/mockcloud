@@ -28,6 +28,7 @@ type snapshot struct {
 	Bedrock         *BedrockState     `json:"bedrock"`
 	StepFunctions   *SFNState         `json:"stepfunctions"`
 	SES             *SESState         `json:"ses"`
+	ApiGatewayV2    *ApiGatewayV2State `json:"apigatewayv2"`
 
 	Trail []map[string]any `json:"trail"`
 }
@@ -56,7 +57,7 @@ func (s *State) Export() ([]byte, error) {
 		SQS: s.SQS, SecretsManager: s.SecretsManager, EC2: s.EC2,
 		EventBridge: s.EventBridge, DynamoDBStreams: s.DynamoDBStreams,
 		CloudWatch: s.CloudWatch, Logs: s.Logs, Bedrock: s.Bedrock,
-		StepFunctions: s.StepFunctions, SES: s.SES,
+		StepFunctions: s.StepFunctions, SES: s.SES, ApiGatewayV2: s.ApiGatewayV2,
 		Trail: trail,
 	}
 	// JSON.stringify(snap, replacer, 2) equivalent: 2-space indent, no HTML
@@ -107,6 +108,8 @@ func factoryJSON(key string) map[string]json.RawMessage {
 		v = NewSFN()
 	case "ses":
 		v = NewSES()
+	case "apigatewayv2":
+		v = NewApiGatewayV2()
 	}
 	b, _ := json.Marshal(v)
 	var m map[string]json.RawMessage
@@ -325,6 +328,12 @@ func (s *State) importNamespace(key string, raw json.RawMessage) error {
 			return err
 		}
 		s.SES = v
+	case "apigatewayv2":
+		v := new(ApiGatewayV2State)
+		if err := decode(v); err != nil {
+			return err
+		}
+		s.ApiGatewayV2 = v
 	}
 	return nil
 }
