@@ -477,7 +477,7 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			tags := map[string]any{}
 			addTags(tags, params)
 			s.IAM.Policies[name] = map[string]any{
-				"tags": tags,
+				"tags": tags, "description": params.Get("Description"),
 				"name": name, "arn": arn, "policyId": policyID, "path": path,
 				"document": formVal(params, "PolicyDocument"), "created": float64(state.NowMs()),
 			}

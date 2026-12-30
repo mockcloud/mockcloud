@@ -37,9 +37,13 @@ func policyXML(s *state.State, p map[string]any) string {
 	users, roles := attachments(s, arn)
 	createdMs, _ := p["created"].(float64)
 	created := state.ISO(int64(createdMs))
+	description := ""
+	if d, _ := p["description"].(string); d != "" {
+		description = "<Description>" + respond.EscapeXML(d) + "</Description>"
+	}
 	return "<PolicyName>" + esc(p["name"]) + "</PolicyName><PolicyId>" + esc(p["policyId"]) + "</PolicyId><Arn>" + respond.EscapeXML(arn) +
 		"</Arn><Path>" + esc(p["path"]) + "</Path><DefaultVersionId>v1</DefaultVersionId><AttachmentCount>" + strconv.Itoa(len(users)+len(roles)) +
-		"</AttachmentCount><IsAttachable>true</IsAttachable><CreateDate>" + created + "</CreateDate><UpdateDate>" + created + "</UpdateDate>"
+		"</AttachmentCount><IsAttachable>true</IsAttachable><CreateDate>" + created + "</CreateDate><UpdateDate>" + created + "</UpdateDate>" + description
 }
 
 func (svc *Service) handleManagedPolicy(w http.ResponseWriter, action string, params url.Values) {

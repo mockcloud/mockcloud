@@ -201,10 +201,11 @@ describe('IAM managed policy read-back', () => {
   it('can be created, read, attached and deleted', async () => {
     const PolicyDocument = JSON.stringify({ Version: '2012-10-17', Statement: [{ Effect: 'Allow', Action: 'sqs:*', Resource: '*' }] });
     const { Policy: { Arn: PolicyArn } } = await iam.send(new IAM.CreatePolicyCommand({
-      PolicyName: 'work', Path: '/runway/', PolicyDocument, Tags: [{ Key: 'env', Value: 'pr-1' }],
+      PolicyName: 'work', Path: '/runway/', Description: 'only its own queue', PolicyDocument, Tags: [{ Key: 'env', Value: 'pr-1' }],
     }));
     const { Policy } = await iam.send(new IAM.GetPolicyCommand({ PolicyArn }));
     assert.equal(Policy.Path, '/runway/');
+    assert.equal(Policy.Description, 'only its own queue');
     assert.deepEqual(Policy.Tags, [{ Key: 'env', Value: 'pr-1' }]);
     const { PolicyVersion } = await iam.send(new IAM.GetPolicyVersionCommand({ PolicyArn, VersionId: Policy.DefaultVersionId }));
     assert.equal(decodeURIComponent(PolicyVersion.Document), PolicyDocument);
