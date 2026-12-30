@@ -191,6 +191,9 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			return
 		}
 		respond.XML(w, 200, wrap("DeleteUserResponse", "", ""))
+	case "ListVirtualMFADevices":
+		// MockCloud has no MFA devices. Terraform asks before it deletes a user.
+		respond.XML(w, 200, wrap(action+"Response", action+"Result", "<VirtualMFADevices></VirtualMFADevices><IsTruncated>false</IsTruncated>"))
 	case "ListUsers":
 		var users strings.Builder
 		svc.st.With(func(s *state.State) {

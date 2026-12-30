@@ -21,7 +21,7 @@ var UserActions = []string{
 	"AttachUserPolicy", "DetachUserPolicy", "ListAttachedUserPolicies",
 	"ListAccessKeys", "UpdateAccessKey", "DeleteAccessKey", "GetAccessKeyLastUsed",
 	"TagUser", "UntagUser", "ListUserTags", "ListGroupsForUser",
-	"GetLoginProfile", "ListMFADevices", "ListSSHPublicKeys", "ListSigningCertificates", "ListServiceSpecificCredentials",
+	"GetLoginProfile", "DeleteLoginProfile", "ListMFADevices", "ListSSHPublicKeys", "ListSigningCertificates", "ListServiceSpecificCredentials",
 }
 
 func contains(actions []string, action string) bool {
@@ -209,7 +209,7 @@ func (svc *Service) handleUser(w http.ResponseWriter, action string, params url.
 		// ── What MockCloud's users never have ────────────────────────────
 		case "ListGroupsForUser":
 			reply("<Groups></Groups>" + notTruncated)
-		case "GetLoginProfile":
+		case "GetLoginProfile", "DeleteLoginProfile":
 			fail("NoSuchEntity", "Login Profile for User "+name+" cannot be found.")
 		case "ListMFADevices":
 			reply("<MFADevices></MFADevices>" + notTruncated)

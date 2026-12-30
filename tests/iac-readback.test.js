@@ -196,6 +196,9 @@ describe('IAM user read-back', () => {
     assert.deepEqual((await iam.send(new IAM.ListSSHPublicKeysCommand({ UserName }))).SSHPublicKeys, []);
     assert.deepEqual((await iam.send(new IAM.ListSigningCertificatesCommand({ UserName }))).Certificates, []);
     await failsWith(iam.send(new IAM.GetLoginProfileCommand({ UserName })), 'NoSuchEntityException');
+    await failsWith(iam.send(new IAM.DeleteLoginProfileCommand({ UserName })), 'NoSuchEntityException');
+    // Terraform and Crossplane ask for this before they delete a user.
+    assert.deepEqual((await iam.send(new IAM.ListVirtualMFADevicesCommand({ AssignmentStatus: 'Assigned' }))).VirtualMFADevices, []);
   });
 
   it('refuses to delete a user that still has keys', async () => {
