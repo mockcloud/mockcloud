@@ -88,6 +88,16 @@ describe('SQS queue read-back', () => {
     await assert.rejects(() => sqs.send(new SQS.ListQueueTagsCommand({ QueueUrl: QueueUrl + '-nope' })));
   });
 
+  it('a missing queue is named the way infrastructure tools look for it', async () => {
+    const res = await fetch(server.endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-amz-json-1.0', 'x-amz-target': 'AmazonSQS.GetQueueAttributes' },
+      body: JSON.stringify({ QueueUrl: `${server.endpoint}/000000000000/nope` }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get('x-amzn-query-error'), 'AWS.SimpleQueueService.NonExistentQueue;Sender');
+  });
+
   it('does the same over the query protocol', async () => {
     const { QueueUrl } = await sqs.send(new SQS.CreateQueueCommand({ QueueName: 'query' }));
     const call = async (params) => (await fetch(server.endpoint, {

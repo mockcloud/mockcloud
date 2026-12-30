@@ -19,7 +19,17 @@ func jsonUnmarshal(s string, v any) error {
 	return dec.Decode(v)
 }
 
+// queryCodes are the names some errors had in the older query protocol.
+var queryCodes = map[string]string{"QueueDoesNotExist": "AWS.SimpleQueueService.NonExistentQueue"}
+
+// errJSON also sends the old name of the error in a header, as AWS does. The
+// SDKs report that one, and Terraform decides by it whether a queue is gone.
 func errJSON(w http.ResponseWriter, code, message string) {
+	old := code
+	if name, ok := queryCodes[code]; ok {
+		old = name
+	}
+	w.Header().Set("x-amzn-query-error", old+";Sender")
 	respond.JSON(w, 400, map[string]string{"__type": code, "message": message})
 }
 
