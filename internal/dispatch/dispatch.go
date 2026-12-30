@@ -39,8 +39,15 @@ func set(items ...string) map[string]struct{} {
 }
 
 var iamActions = set("AssumeRole", "GetCallerIdentity", "GetSessionToken", "CreateRole", "DeleteRole", "GetRole", "ListRoles", "ListRolePolicies", "ListAttachedRolePolicies", "ListRoleTags", "CreatePolicy", "AttachRolePolicy", "DetachRolePolicy", "PutRolePolicy", "DeleteRolePolicy", "CreateUser", "GetUser", "ListUsers", "DeleteUser", "CreateAccessKey", "ListInstanceProfilesForRole", "CreateInstanceProfile", "GetInstanceProfile", "AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile", "DeleteInstanceProfile")
+
+func init() {
+	for _, a := range append(append([]string{}, iam.UserActions...), iam.ManagedPolicyActions...) {
+		iamActions[a] = struct{}{}
+	}
+}
+
 var ec2Actions = set("RunInstances", "DescribeInstances", "DescribeInstanceStatus", "DescribeInstanceAttribute", "TerminateInstances", "StopInstances", "StartInstances", "CreateSecurityGroup", "DescribeSecurityGroups", "DeleteSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress", "RevokeSecurityGroupIngress", "RevokeSecurityGroupEgress", "CreateKeyPair", "DescribeKeyPairs", "DeleteKeyPair", "ImportKeyPair", "DescribeImages", "DescribeAvailabilityZones", "DescribeRegions", "DescribeVpcs", "DescribeSubnets", "DescribeInternetGateways", "DescribeRouteTables", "DescribeInstanceTypes", "CreateTags", "DescribeSecurityGroupRules", "AssociateIamInstanceProfile", "DisassociateIamInstanceProfile", "DescribeIamInstanceProfileAssociations")
-var sqsActions = set("CreateQueue", "GetQueueUrl", "ListQueues", "DeleteQueue", "SendMessage", "SendMessageBatch", "ReceiveMessage", "DeleteMessage", "DeleteMessageBatch", "ChangeMessageVisibility", "ChangeMessageVisibilityBatch", "GetQueueAttributes", "SetQueueAttributes", "PurgeQueue")
+var sqsActions = set("CreateQueue", "GetQueueUrl", "ListQueues", "DeleteQueue", "SendMessage", "SendMessageBatch", "ReceiveMessage", "DeleteMessage", "DeleteMessageBatch", "ChangeMessageVisibility", "ChangeMessageVisibilityBatch", "GetQueueAttributes", "SetQueueAttributes", "PurgeQueue", "ListQueueTags", "TagQueue", "UntagQueue")
 var snsActions = set("CreateTopic", "DeleteTopic", "ListTopics", "Subscribe", "Unsubscribe", "Publish", "ListSubscriptions", "PublishBatch", "SetSubscriptionAttributes", "GetSubscriptionAttributes", "ListSubscriptionsByTopic", "GetTopicAttributes", "SetTopicAttributes", "TagResource", "UntagResource", "ListTagsForResource")
 var sesActions = set("SendEmail", "SendRawEmail", "VerifyEmailIdentity", "VerifyEmailAddress", "ListIdentities", "ListVerifiedEmailAddresses", "DeleteIdentity", "GetSendQuota", "GetSendStatistics", "GetIdentityVerificationAttributes")
 

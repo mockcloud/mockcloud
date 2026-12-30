@@ -26,6 +26,7 @@ import (
 	"github.com/mockcloud/mockcloud/internal/services/ec2"
 	"github.com/mockcloud/mockcloud/internal/services/eventbridge"
 	"github.com/mockcloud/mockcloud/internal/services/iam"
+	"github.com/mockcloud/mockcloud/internal/services/sqs"
 	"github.com/mockcloud/mockcloud/internal/services/lambda"
 	"github.com/mockcloud/mockcloud/internal/services/s3"
 	"github.com/mockcloud/mockcloud/internal/services/secretsmanager"
@@ -49,6 +50,7 @@ func main() {
 	sesSvc := ses.New(st, cfg)
 	ec2Svc := ec2.New(st)
 	iamSvc := iam.New(st)
+	sqs.SetPublicURL(cfg.PublicURL)
 	smSvc := secretsmanager.New(st)
 	bedrockSvc := bedrock.New(st)
 	apigwSvc := apigatewayv2.New(st, lambdaSvc)

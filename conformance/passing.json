@@ -9,6 +9,7 @@
   "ec2.test.js",
   "error-boundary.test.js",
   "eventbridge-schedule.test.js",
+  "iac-readback.test.js",
   "iam-instance-profile.test.js",
   "iam-policy-soft.test.js",
   "iam-policy.test.js",

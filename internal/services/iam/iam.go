@@ -72,6 +72,15 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 		action = params.Get("Action")
 	}
 
+	if contains(UserActions, action) {
+		svc.handleUser(w, action, params)
+		return
+	}
+	if contains(ManagedPolicyActions, action) {
+		svc.handleManagedPolicy(w, action, params)
+		return
+	}
+
 	switch action {
 	// ── STS ───────────────────────────────────────────────────────────────
 	case "GetCallerIdentity":
@@ -110,17 +119,25 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 	case "CreateUser":
 		name := params.Get("UserName")
 		var exists bool
-		var arn string
+		var xmlBody string
 		svc.st.With(func(s *state.State) {
 			if s.IAM.Users[name] != nil {
 				exists = true
 				return
 			}
-			arn = state.IamArn("user/" + name)
-			s.IAM.Users[name] = map[string]any{
-				"name": name, "arn": arn, "created": float64(state.NowMs()),
+			path := params.Get("Path")
+			if path == "" {
+				path = "/"
+			}
+			tags := map[string]any{}
+			addTags(tags, params)
+			user := map[string]any{
+				"name": name, "arn": state.IamArn("user" + path + name), "created": float64(state.NowMs()),
+				"path": path, "userId": "AIDA" + strings.ToUpper(state.RandomID(16)), "tags": tags,
 				"groups": []any{}, "policies": []any{}, "mfa": false, "accessKeys": []any{},
 			}
+			s.IAM.Users[name] = user
+			xmlBody = "<User>" + userXML(user) + tagsXML(tags) + "</User>"
 			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/CreateUser/" + name, "status": 200, "latency": 2})
 		})
 		if exists {
@@ -128,27 +145,52 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			return
 		}
 		respond.XML(w, 200, wrap("CreateUserResponse", "CreateUserResult",
-			"<User><UserName>"+respond.EscapeXML(name)+"</UserName><Arn>"+respond.EscapeXML(arn)+"</Arn><UserId>"+strings.ToUpper(state.RandomID(20))+"</UserId></User>"))
+			xmlBody))
 	case "GetUser":
 		name := params.Get("UserName")
 		if name == "" {
 			name = "local"
 		}
-		var u map[string]any
-		svc.st.With(func(s *state.State) { u = asMap(s.IAM.Users[name]) })
-		if u == nil {
+		xmlBody := ""
+		svc.st.With(func(s *state.State) {
+			u := asMap(s.IAM.Users[name])
+			if u == nil && name == "local" {
+				u = localUser
+			}
+			if u != nil {
+				xmlBody = "<User>" + userXML(u) + tagsXML(asMap(u["tags"])) + "</User>"
+			}
+		})
+		if xmlBody == "" {
 			respond.ErrorXML(w, 404, "NoSuchEntity", "User "+name+" not found")
 			return
 		}
 		respond.XML(w, 200, wrap("GetUserResponse", "GetUserResult",
-			"<User><UserName>"+esc(u["name"])+"</UserName><Arn>"+esc(u["arn"])+"</Arn></User>"))
+			xmlBody))
 	case "DeleteUser":
 		name := params.Get("UserName")
+		found, busy := false, false
 		svc.st.With(func(s *state.State) {
+			u := asMap(s.IAM.Users[name])
+			if found = u != nil; !found {
+				return
+			}
+			// Like AWS, a user must be emptied first.
+			if busy = len(asSlice(u["accessKeys"])) > 0 || len(asSlice(u["policies"])) > 0 || len(asMap(u["inlinePolicies"])) > 0; busy {
+				return
+			}
 			delete(s.IAM.Users, name)
 			s.AddTrail(map[string]any{"method": "POST", "path": "/iam/DeleteUser/" + name, "status": 200, "latency": 1})
 		})
-		respond.XML(w, 200, wrap("DeleteUserResponse", "DeleteUserResult", ""))
+		if !found {
+			respond.ErrorXML(w, 404, "NoSuchEntity", "The user with name "+name+" cannot be found.")
+			return
+		}
+		if busy {
+			respond.ErrorXML(w, 409, "DeleteConflict", "Cannot delete entity, must delete access keys and policies first.")
+			return
+		}
+		respond.XML(w, 200, wrap("DeleteUserResponse", "", ""))
 	case "ListUsers":
 		var users strings.Builder
 		svc.st.With(func(s *state.State) {
@@ -157,7 +199,7 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 				if u == nil {
 					continue
 				}
-				users.WriteString("<member><UserName>" + esc(u["name"]) + "</UserName><Arn>" + esc(u["arn"]) + "</Arn></member>")
+				users.WriteString("<member>" + userXML(u) + "</member>")
 			}
 		})
 		respond.XML(w, 200, wrap("ListUsersResponse", "ListUsersResult", "<Users>"+users.String()+"</Users>"))
@@ -432,7 +474,10 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 			arn = state.IamArn("policy" + path + name)
 			policyID = "ANPA" + strings.ToUpper(state.RandomID(16))
 			now = state.ISO(state.NowMs())
+			tags := map[string]any{}
+			addTags(tags, params)
 			s.IAM.Policies[name] = map[string]any{
+				"tags": tags,
 				"name": name, "arn": arn, "policyId": policyID, "path": path,
 				"document": formVal(params, "PolicyDocument"), "created": float64(state.NowMs()),
 			}

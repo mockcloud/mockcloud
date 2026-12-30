@@ -38,6 +38,18 @@ func attrsOf(payload map[string]any, key string) map[string]any {
 	return nil
 }
 
+// stringMap keeps the string values of a JSON object.
+func stringMap(v any) map[string]string {
+	out := map[string]string{}
+	m, _ := v.(map[string]any)
+	for k, x := range m {
+		if s, ok := x.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
 // handleJSON — the AmazonSQS.* target protocol (what SDK v3 speaks). Long
 // polling lives ONLY here, as in Node.
 func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, action string, payload map[string]any) {
@@ -56,7 +68,7 @@ func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, acti
 				attrs := map[string]string{}
 				if raw, ok := payload["Attributes"].(map[string]any); ok {
 					for k, v := range raw {
-						if sv, ok := v.(string); ok {
+						if sv, ok := v.(string); ok && sv != "" {
 							attrs[k] = sv
 						}
 					}
@@ -64,6 +76,8 @@ func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, acti
 				s.SQS.Queues[u] = &state.Queue{
 					Name: name, URL: u, Arn: state.Arn("sqs", name), Type: qType,
 					Attributes: attrs, Messages: []*state.Message{}, Created: state.NowMs(),
+					// CreateQueue alone spells this member in lower case.
+					Tags: stringMap(payload["tags"]),
 				}
 				s.AddTrail(map[string]any{"method": "POST", "path": "/sqs/CreateQueue/" + name, "status": 200, "latency": 2})
 			}
@@ -104,7 +118,8 @@ func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, acti
 				"ApproximateNumberOfMessagesDelayed":    "0",
 				"VisibilityTimeout":                     "30",
 				"MaximumMessageSize":                    "262144",
-				"MessageRetentionPeriod":                "86400",
+				"MessageRetentionPeriod":                "345600", // four days, as on AWS
+				"DelaySeconds":                          "0",
 				"ReceiveMessageWaitTimeSeconds":         "0",
 				"SqsManagedSseEnabled":                  "true",
 			}
@@ -129,13 +144,52 @@ func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, acti
 			if raw, ok := payload["Attributes"].(map[string]any); ok {
 				for k, v := range raw {
 					if sv, ok := v.(string); ok {
-						q.Attributes[k] = sv
+						setAttribute(q, k, sv)
 					}
 				}
 			}
 		})
 		if missing {
 			errJSON(w, "QueueDoesNotExist", "Queue not found")
+			return
+		}
+		respond.JSON(w, 200, map[string]any{})
+
+	case "ListQueueTags", "TagQueue", "UntagQueue":
+		var missing bool
+		tags := map[string]string{}
+		st.With(func(s *state.State) {
+			q := s.SQS.Queues[qurl]
+			if q == nil {
+				missing = true
+				return
+			}
+			if q.Tags == nil {
+				q.Tags = map[string]string{}
+			}
+			switch action {
+			case "TagQueue":
+				for k, v := range stringMap(payload["Tags"]) {
+					q.Tags[k] = v
+				}
+			case "UntagQueue":
+				keys, _ := payload["TagKeys"].([]any)
+				for _, k := range keys {
+					if key, ok := k.(string); ok {
+						delete(q.Tags, key)
+					}
+				}
+			}
+			for k, v := range q.Tags {
+				tags[k] = v
+			}
+		})
+		if missing {
+			errJSON(w, "QueueDoesNotExist", "Queue not found")
+			return
+		}
+		if action == "ListQueueTags" {
+			respond.JSON(w, 200, map[string]any{"Tags": tags})
 			return
 		}
 		respond.JSON(w, 200, map[string]any{})

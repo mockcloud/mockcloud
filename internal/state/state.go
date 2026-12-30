@@ -62,6 +62,9 @@ type Bucket struct {
 	Tags                map[string]string `json:"tags,omitempty"`
 	NotificationXml     string            `json:"notificationXml,omitempty"` // verbatim XML
 	NotificationConfigs []NotifConfig     `json:"notificationConfigs,omitempty"`
+	// Configs holds the sub-resources that are stored but not acted on
+	// (encryption, lifecycle, …), as verbatim XML by query parameter.
+	Configs map[string]string `json:"configs,omitempty"`
 }
 
 // ObjectMeta is both the current-head entry (bucket.objects) and a version
@@ -221,6 +224,7 @@ type Queue struct {
 	Messages   []*Message        `json:"messages"`
 	Created    int64             `json:"created"`
 	Seq        int64             `json:"seq,omitempty"`
+	Tags       map[string]string `json:"tags,omitempty"`
 	// FIFO dedupe window — in-memory only, never serialized (Node stripped the
 	// Map in export and deleted it on import; enqueue rebuilds it lazily).
 	Dedupe map[string]DedupeEntry `json:"-"`
