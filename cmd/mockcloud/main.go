@@ -22,10 +22,12 @@ import (
 	"github.com/mockcloud/mockcloud/internal/protocol/respond"
 	"github.com/mockcloud/mockcloud/internal/services/apigatewayv2"
 	"github.com/mockcloud/mockcloud/internal/services/bedrock"
+	"github.com/mockcloud/mockcloud/internal/services/cloudwatch"
 	"github.com/mockcloud/mockcloud/internal/services/dynamodb"
 	"github.com/mockcloud/mockcloud/internal/services/ec2"
 	"github.com/mockcloud/mockcloud/internal/services/eventbridge"
 	"github.com/mockcloud/mockcloud/internal/services/iam"
+	"github.com/mockcloud/mockcloud/internal/services/sns"
 	"github.com/mockcloud/mockcloud/internal/services/sqs"
 	"github.com/mockcloud/mockcloud/internal/services/lambda"
 	"github.com/mockcloud/mockcloud/internal/services/s3"
@@ -89,6 +91,10 @@ func main() {
 	sesSvc.RegisterUIRoutes(add)
 	bedrockSvc.RegisterUIRoutes(add)
 	apigwSvc.RegisterUIRoutes(add)
+	sqs.RegisterUIRoutes(st, add)
+	sns.New(st, lambdaSvc).RegisterUIRoutes(add)
+	ebSvc.RegisterUIRoutes(add)
+	cloudwatch.RegisterUIRoutes(st, add)
 	if cfg.TestEndpoints {
 		controlplane.RegisterTestRoutes(router, deps, ebSvc)
 	}

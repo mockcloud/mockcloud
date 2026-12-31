@@ -3,6 +3,7 @@
   "audit-fixes.test.js",
   "bedrock.test.js",
   "cloudwatch.test.js",
+  "console-routes.test.js",
   "control-plane.test.js",
   "dynamodb-sdk.test.js",
   "dynamodb.test.js",
