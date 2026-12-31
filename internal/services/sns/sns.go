@@ -49,6 +49,26 @@ func defaultTopicPolicy(topicArn string) string {
 	return `{"Version":"2008-10-17","Id":"__default_policy_ID","Statement":[{"Sid":"__default_statement_ID","Effect":"Allow","Principal":{"AWS":"*"},"Action":["SNS:GetTopicAttributes","SNS:SetTopicAttributes","SNS:AddPermission","SNS:RemovePermission","SNS:DeleteTopic","SNS:Subscribe","SNS:ListSubscriptionsByTopic","SNS:Publish"],"Resource":"` + topicArn + `","Condition":{"StringEquals":{"AWS:SourceOwner":"` + account + `"}}}]}`
 }
 
+// newTopic is the one place a topic is made, for the API and the console.
+func newTopic(name string, tags map[string]string) *state.Topic {
+	a := state.Arn("sns", name)
+	return &state.Topic{
+		Name: name, Arn: a, Created: state.NowMs(),
+		Subscriptions: []*state.Subscription{},
+		Tags:          tags,
+		// Policy/EffectiveDeliveryPolicy were never defaulted —
+		// Terraform's aws_sns_topic resource always tries to
+		// json.Unmarshal these on every read, and an absent
+		// attribute (empty string) failed with "unexpected end of
+		// JSON input" on every refresh. Real AWS always returns a
+		// default access policy shaped like this one.
+		Attributes: map[string]string{
+			"Policy":                  defaultTopicPolicy(a),
+			"EffectiveDeliveryPolicy": `{"http":{"defaultHealthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"disableSubscriptionOverrides":false}}`,
+		},
+	}
+}
+
 func attrEntriesXML(pairs [][2]string) string {
 	var sb strings.Builder
 	for _, p := range pairs {
@@ -125,21 +145,7 @@ func (svc *Service) Handler(w http.ResponseWriter, r *httpapi.Request) {
 		tagsAtCreate := parseTagsMember(params, "Tags")
 		svc.st.With(func(s *state.State) {
 			if s.SNS.Topics[a] == nil {
-				s.SNS.Topics[a] = &state.Topic{
-					Name: name, Arn: a, Created: state.NowMs(),
-					Subscriptions: []*state.Subscription{},
-					Tags:          tagsAtCreate,
-					// Policy/EffectiveDeliveryPolicy were never defaulted —
-					// Terraform's aws_sns_topic resource always tries to
-					// json.Unmarshal these on every read, and an absent
-					// attribute (empty string) failed with "unexpected end of
-					// JSON input" on every refresh. Real AWS always returns a
-					// default access policy shaped like this one.
-					Attributes: map[string]string{
-						"Policy":                  defaultTopicPolicy(a),
-						"EffectiveDeliveryPolicy": `{"http":{"defaultHealthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"disableSubscriptionOverrides":false}}`,
-					},
-				}
+				s.SNS.Topics[a] = newTopic(name, tagsAtCreate)
 			}
 		})
 		respond.XML(w, 200, wrap("CreateTopicResponse", "CreateTopicResult", "<TopicArn>"+respond.EscapeXML(a)+"</TopicArn>"))

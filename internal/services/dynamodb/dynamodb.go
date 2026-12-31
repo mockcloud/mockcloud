@@ -1687,6 +1687,11 @@ func describeTableObj(st *state.State, name string) map[string]any {
 		"BillingModeSummary": map[string]any{"BillingMode": attrValOrNil(t, "billingMode")},
 		"KeySchema":          keySchema,
 		"AttributeDefinitions": attrDefs,
+		// What AWS reports for a new on-demand table. Terraform and Crossplane wait
+		// for this to be ACTIVE, and give up only after minutes when it is missing.
+		"WarmThroughput": map[string]any{
+			"ReadUnitsPerSecond": 12000, "WriteUnitsPerSecond": 4000, "Status": "ACTIVE",
+		},
 	}
 	if len(gsis) > 0 {
 		out["GlobalSecondaryIndexes"] = gsis

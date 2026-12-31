@@ -1,8 +1,5 @@
-// /mockcloud/apigatewayv2/* console routes. Mirrors ec2/routes.go's working
-// pattern (constructed in main.go, wired into the shared control-plane
-// router) rather than the aspirational one some other services have (SNS/
-// SQS/EventBridge ship UI pages with no matching routes.go at all, so those
-// calls 404 against a real running server).
+// /mockcloud/apigatewayv2/* console routes. Follows ec2/routes.go: constructed
+// in main.go and wired into the shared control-plane router.
 package apigatewayv2
 
 import (
