@@ -30,8 +30,34 @@ import (
 
 const account = "000000000000"
 
+// publicURL is the address in front of every queue URL. Queue URLs are handed
+// to clients, so in a container network it has to be an address that the
+// clients can reach (MOCKCLOUD_PUBLIC_URL).
+var publicURL = "http://localhost:4566"
+
+// SetPublicURL is called once at startup, before anything is served.
+func SetPublicURL(u string) { publicURL = u }
+
 func queueURLFor(name string) string {
-	return "http://localhost:4566/" + account + "/" + name
+	return publicURL + "/" + account + "/" + name
+}
+
+// canonicalURL finds a queue by the name in its URL, whatever host the caller
+// reached it by: a laptop and a container use different ones for one queue.
+func canonicalURL(qurl string) string {
+	if qurl == "" {
+		return ""
+	}
+	return queueURLFor(qurl[strings.LastIndex(qurl, "/")+1:])
+}
+
+// setAttribute stores an attribute. AWS treats an empty value as "remove".
+func setAttribute(q *state.Queue, name, value string) {
+	if value == "" {
+		delete(q.Attributes, name)
+		return
+	}
+	q.Attributes[name] = value
 }
 
 // QueueURLForArn resolves an SQS ARN to its queue URL (used by EventBridge,
@@ -345,13 +371,20 @@ func batchErrorXML(id, code, message string) string {
 func Handler(w http.ResponseWriter, r *httpapi.Request, st *store.Store) {
 	target := r.Header.Get("x-amz-target")
 	if strings.HasPrefix(target, "AmazonSQS.") {
-		handleJSON(w, r, st, strings.SplitN(target, ".", 2)[1], r.JSONBody())
+		payload := r.JSONBody()
+		if u, ok := payload["QueueUrl"].(string); ok {
+			payload["QueueUrl"] = canonicalURL(u)
+		}
+		handleJSON(w, r, st, strings.SplitN(target, ".", 2)[1], payload)
 		return
 	}
 	params, _ := url.ParseQuery(string(r.RawBody))
 	action := r.Query.Get("Action")
 	if action == "" {
 		action = params.Get("Action")
+	}
+	if params.Has("QueueUrl") {
+		params.Set("QueueUrl", canonicalURL(params.Get("QueueUrl")))
 	}
 	handleQuery(w, r, st, action, params)
 }
@@ -464,7 +497,7 @@ func handleQuery(w http.ResponseWriter, r *httpapi.Request, st *store.Store, act
 				if n == "" {
 					break
 				}
-				q.Attributes[n] = get("Attribute." + strconv.Itoa(i) + ".Value")
+				setAttribute(q, n, get("Attribute."+strconv.Itoa(i)+".Value"))
 			}
 		})
 		if missing {
@@ -711,6 +744,43 @@ func handleQuery(w http.ResponseWriter, r *httpapi.Request, st *store.Store, act
 			return
 		}
 		respond.XML(w, 200, sqsWrap("GetQueueAttributesResponse", "GetQueueAttributesResult", xml.String()))
+
+	case "ListQueueTags", "TagQueue", "UntagQueue":
+		var missing bool
+		var xml strings.Builder
+		st.With(func(s *state.State) {
+			q := s.SQS.Queues[get("QueueUrl")]
+			if q == nil {
+				missing = true
+				return
+			}
+			if q.Tags == nil {
+				q.Tags = map[string]string{}
+			}
+			for i := 1; action == "TagQueue" && params.Has("Tag."+strconv.Itoa(i)+".Key"); i++ {
+				q.Tags[get("Tag."+strconv.Itoa(i)+".Key")] = get("Tag." + strconv.Itoa(i) + ".Value")
+			}
+			for i := 1; action == "UntagQueue" && params.Has("TagKey."+strconv.Itoa(i)); i++ {
+				delete(q.Tags, get("TagKey."+strconv.Itoa(i)))
+			}
+			keys := make([]string, 0, len(q.Tags))
+			for k := range q.Tags {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				xml.WriteString("<Tag><Key>" + respond.EscapeXML(k) + "</Key><Value>" + respond.EscapeXML(q.Tags[k]) + "</Value></Tag>")
+			}
+		})
+		if missing {
+			respond.ErrorXML(w, 400, "AWS.SimpleQueueService.NonExistentQueue", "Queue not found")
+			return
+		}
+		if action == "ListQueueTags" {
+			respond.XML(w, 200, sqsWrap("ListQueueTagsResponse", "ListQueueTagsResult", xml.String()))
+			return
+		}
+		respond.XML(w, 200, sqsWrap(action+"Response", "", ""))
 
 	default:
 		respond.ErrorXML(w, 400, "InvalidAction", "Unknown SQS action: "+action)

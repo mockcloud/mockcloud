@@ -232,7 +232,10 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 			s3Error(w, 409, "BucketAlreadyOwnedByYou", "Bucket "+bucketName+" already exists")
 			return
 		}
-		region := r.Header.Get("x-amz-bucket-region")
+		region := firstMatch(string(r.RawBody), `<LocationConstraint>([^<]+)</LocationConstraint>`)
+		if region == "" {
+			region = r.Header.Get("x-amz-bucket-region")
+		}
 		if region == "" {
 			region = "us-east-1"
 		}
@@ -245,7 +248,8 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 				BlockPublicAcls: true, IgnorePublicAcls: true,
 				BlockPublicPolicy: true, RestrictPublicBuckets: true,
 			},
-			Versioning: "Suspended",
+			// Versioning stays empty until it is set: S3 returns no Status for a
+			// bucket that never had it, and "Suspended" only after it was on.
 		}
 		if p, err := s.safeJoin(bucketName); err == nil {
 			_ = os.MkdirAll(p, 0o755)
@@ -253,6 +257,10 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 		st.AddTrail(map[string]any{"method": "PUT", "path": "/s3/" + bucketName, "status": 200, "latency": 2})
 		w.Header().Set("Location", "/"+bucketName)
 		respond.XML(w, 200, "")
+		return
+	}
+
+	if objectKey == "" && handleStoredSubResource(w, r, st, bucketName) {
 		return
 	}
 
@@ -516,14 +524,18 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 		switch method {
 		case "PUT":
 			tags := map[string]string{}
-			tagRe := regexp.MustCompile(`<Tag><Key>([^<]*)</Key><Value>([^<]*)</Value></Tag>`)
+			tagRe := regexp.MustCompile(`<Tag>\s*<Key>([^<]*)</Key>\s*<Value>([^<]*)</Value>\s*</Tag>`)
 			for _, m := range tagRe.FindAllStringSubmatch(string(r.RawBody), -1) {
-				tags[m[1]] = m[2]
+				tags[xmlUnescape(m[1])] = xmlUnescape(m[2])
 			}
 			bucket.Tags = tags
 			w.WriteHeader(204)
 			return
 		case "GET":
+			if len(bucket.Tags) == 0 {
+				s3Error(w, 404, "NoSuchTagSet", "The TagSet does not exist")
+				return
+			}
 			keys := make([]string, 0, len(bucket.Tags))
 			for k := range bucket.Tags {
 				keys = append(keys, k)
@@ -618,6 +630,11 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 			versionID := ""
 			if vm := verRe.FindStringSubmatch(m[1]); vm != nil {
 				versionID = vm[1]
+			}
+			// "null" is how listings name the version of an object that was
+			// stored without versioning. Deleting it deletes the object.
+			if versionID == "null" && len(bucket.ObjectVersions[key]) == 0 {
+				versionID = ""
 			}
 			switch {
 			case versionID != "":
@@ -883,7 +900,7 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 			if versioned {
 				w.Header().Set("x-amz-version-id", *versionID)
 			}
-			respond.XML(w, 200, `<?xml version="1.0"?><CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>http://localhost:4566/`+respond.EscapeXML(bucketName)+`/`+respond.EscapeXML(objectKey)+`</Location><Bucket>`+respond.EscapeXML(bucketName)+`</Bucket><Key>`+respond.EscapeXML(objectKey)+`</Key><ETag>&quot;`+etag+`&quot;</ETag></CompleteMultipartUploadResult>`)
+			respond.XML(w, 200, `<?xml version="1.0"?><CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>`+respond.EscapeXML(s.cfg.PublicURL)+`/`+respond.EscapeXML(bucketName)+`/`+respond.EscapeXML(objectKey)+`</Location><Bucket>`+respond.EscapeXML(bucketName)+`</Bucket><Key>`+respond.EscapeXML(objectKey)+`</Key><ETag>&quot;`+etag+`&quot;</ETag></CompleteMultipartUploadResult>`)
 			return
 		}
 	}
@@ -1142,6 +1159,9 @@ func (s *Service) handle(w http.ResponseWriter, r *httpapi.Request, st *state.St
 			return
 		}
 		versionID := q.Get("versionId")
+		if versionID == "null" && bucket != nil && len(bucket.ObjectVersions[objectKey]) == 0 {
+			versionID = "" // see DeleteObjects
+		}
 		history := bucket.ObjectVersions[objectKey]
 
 		// Permanently remove one specific version.

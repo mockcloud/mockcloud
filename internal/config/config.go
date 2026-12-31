@@ -33,6 +33,7 @@ type Config struct {
 	MaxLogStreams      int
 	NodeBin            string
 	EnableTerminal     string
+	PublicURL          string // how clients reach this server; part of SQS queue URLs
 }
 
 func truthy(v string) bool {
@@ -73,6 +74,10 @@ func Load() *Config {
 	}
 	if c.Host == "" {
 		c.Host = "127.0.0.1"
+	}
+	c.PublicURL = strings.TrimSuffix(os.Getenv("MOCKCLOUD_PUBLIC_URL"), "/")
+	if c.PublicURL == "" {
+		c.PublicURL = "http://localhost:4566"
 	}
 	if c.S3Root == "" {
 		c.S3Root = filepath.Join(home, ".mockcloud", "s3")

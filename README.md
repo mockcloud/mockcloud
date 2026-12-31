@@ -188,6 +188,7 @@ provider "aws" {
 | `MOCKCLOUD_S3_ROOT` | `~/.mockcloud/s3` | Where S3 object bytes are persisted |
 | `MOCKCLOUD_DYNAMODB_ROOT` | `~/.mockcloud/dynamodb` | Where DynamoDB tables are persisted |
 | `MOCKCLOUD_DYNAMODB_PERSIST` | `on` | Set to `off` (exact string) to keep DynamoDB tables in memory only — disables the debounced disk snapshot and the shutdown flush |
+| `MOCKCLOUD_PUBLIC_URL` | `http://localhost:4566` | The address clients use to reach the API. It is part of every SQS queue URL, so set it when MockCloud runs in a container network, for example `http://mockcloud.my-namespace.svc:4566` |
 | `MOCKCLOUD_DISABLE_UI` | `false` | Skip the console UI server (headless / CI — only the API listens) |
 | `MOCKCLOUD_ENABLE_TERMINAL` | `false` | Enable the in-console shell. It runs host commands, so it's off by default; loopback binds only unless set to `force` |
 | `MOCKCLOUD_MAX_INTERNAL_INVOKES` | `200` | Re-entrancy cap: max internally-triggered (S3/SNS/EventBridge/Streams) Lambda invokes per 5s |
