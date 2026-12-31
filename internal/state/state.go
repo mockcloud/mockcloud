@@ -228,6 +228,22 @@ type Queue struct {
 	// FIFO dedupe window — in-memory only, never serialized (Node stripped the
 	// Map in export and deleted it on import; enqueue rebuilds it lazily).
 	Dedupe map[string]DedupeEntry `json:"-"`
+	// Finished holds the newest messages that have left the queue, for the
+	// console only: on AWS, and through the API here, a deleted message is
+	// gone. In memory, never serialized. Processed counts the deleted ones.
+	Finished  []FinishedMessage `json:"-"`
+	Processed int               `json:"-"`
+}
+
+// FinishedMessage is what the console shows of a message that has left.
+type FinishedMessage struct {
+	ID       string `json:"id"`
+	Body     string `json:"body"`
+	Sent     int64  `json:"sent"`
+	Received int64  `json:"received"` // first time, 0 = never
+	Finished int64  `json:"finished"`
+	Receives int    `json:"receives"`
+	Outcome  string `json:"outcome"` // "deleted" | "dead-lettered" | "purged"
 }
 
 // Message replaces Node's per-message setTimeout visibility with a lazy
@@ -246,6 +262,7 @@ type Message struct {
 	GroupID            string         `json:"groupId,omitempty"`        // FIFO only
 	SequenceNumber     string         `json:"sequenceNumber,omitempty"` // FIFO only
 	VisibleAt          int64          `json:"-"`                        // 0 = no pending restore
+	Received           int64          `json:"-"`                        // first receive, for the console; 0 = never
 }
 
 type DedupeEntry struct {

@@ -4,7 +4,9 @@
 import { describe, it, beforeAll, afterAll, beforeEach } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CreateQueueCommand, SendMessageCommand, SetQueueAttributesCommand } from '@aws-sdk/client-sqs';
+import {
+  CreateQueueCommand, DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SetQueueAttributesCommand,
+} from '@aws-sdk/client-sqs';
 import { CreateTopicCommand, SetTopicAttributesCommand, SubscribeCommand } from '@aws-sdk/client-sns';
 import { CreateBucketCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { startServer } from './helpers/server.js';
@@ -87,6 +89,38 @@ describe('/mockcloud/sqs', () => {
     assert.equal(del.body.removed, 1);
     assert.equal((await call('POST', `${at}/purge`, {})).body.purged, 2);
     assert.deepEqual((await call('GET', `${at}/messages`)).body.messages, []);
+  });
+
+  it('remembers what went through a queue, for the console only', async () => {
+    await createQueue('fast-dead');
+    await createQueue('fast');
+    const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName: 'fast' }));
+    await sqs.send(new SetQueueAttributesCommand({ QueueUrl, Attributes: {
+      RedrivePolicy: JSON.stringify({ deadLetterTargetArn: 'arn:aws:sqs:us-east-1:000000000000:fast-dead', maxReceiveCount: 1 }),
+    } }));
+    const receive = () => sqs.send(new ReceiveMessageCommand({ QueueUrl }));
+    const history = async () => (await call('GET', '/sqs/queues/fast/messages')).body;
+
+    await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'done' }));
+    const { Messages } = await receive();
+    await sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: Messages[0].ReceiptHandle }));
+    let seen = await history();
+    assert.equal(seen.total, 0, 'a deleted message is really gone from the queue');
+    assert.deepEqual([seen.processed, seen.finished.length], [1, 1]);
+    const [m] = seen.finished;
+    assert.deepEqual([m.body, m.outcome, m.receives], ['done', 'deleted', 1]);
+    assert.ok(m.sent <= m.received && m.received <= m.finished);
+
+    await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'poison' }));
+    await receive();
+    await receive(); // the redrive happens on the next receive
+    await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'x'.repeat(5000) }));
+    assert.equal((await call('POST', '/sqs/queues/fast/purge', {})).body.purged, 1);
+    seen = await history();
+    assert.deepEqual(seen.finished.map(f => f.outcome), ['purged', 'dead-lettered', 'deleted'], 'newest first');
+    assert.ok(seen.finished[0].body.length < 2100, 'long bodies are cut');
+    assert.equal(seen.processed, 1, 'only deleted messages count as processed');
+    assert.equal((await call('GET', '/sqs/queues')).body.queues.find(q => q.name === 'fast').processed, 1);
   });
 
   it('receives FIFO messages one group at a time', async () => {

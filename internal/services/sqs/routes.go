@@ -36,6 +36,7 @@ func queueSummary(q *state.Queue) map[string]any {
 		"name": q.Name, "url": q.URL, "arn": q.Arn, "type": q.Type,
 		"messagesAvailable": available,
 		"messagesInFlight":  len(q.Messages) - available,
+		"processed":         q.Processed,
 		"created":           q.Created,
 	}
 }
@@ -141,9 +142,18 @@ func RegisterUIRoutes(st *store.Store, add func(method, pattern string, h func(h
 				messages = append(messages, map[string]any{
 					"id": m.ID, "body": m.Body, "sent": m.Sent,
 					"visible": m.Visible, "receiptHandle": m.ReceiptHandle,
+					"receives": m.ApproxReceiveCount,
 				})
 			}
-			out = map[string]any{"queue": q.Name, "messages": messages, "total": len(q.Messages)}
+			// Newest first: what has left the queue. Only the console has this.
+			finished := make([]state.FinishedMessage, 0, len(q.Finished))
+			for i := len(q.Finished) - 1; i >= 0; i-- {
+				finished = append(finished, q.Finished[i])
+			}
+			out = map[string]any{
+				"queue": q.Name, "messages": messages, "total": len(q.Messages),
+				"finished": finished, "processed": q.Processed,
+			}
 		}) {
 			respond.JSON(w, 200, out)
 		}
@@ -190,8 +200,7 @@ func RegisterUIRoutes(st *store.Store, add func(method, pattern string, h func(h
 	add("POST", "/mockcloud/sqs/queues/:name/purge", func(w http.ResponseWriter, r *httpapi.Request) {
 		purged := 0
 		if withQueue(w, r, func(s *state.State, q *state.Queue) {
-			purged = len(q.Messages)
-			q.Messages = []*state.Message{}
+			purged = purge(q)
 			s.AddTrail(map[string]any{"method": "POST", "path": "/sqs/" + q.Name + "/purge", "status": 200, "latency": 2})
 		}) {
 			respond.JSON(w, 200, map[string]any{"purged": purged})

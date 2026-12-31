@@ -100,7 +100,49 @@ func setInvisible(m *state.Message, ms int64) {
 // hideMessage: bump the receive count, then hide for the visibility window.
 func hideMessage(m *state.Message, ms int64) {
 	m.ApproxReceiveCount++
+	if m.Received == 0 {
+		m.Received = state.NowMs()
+	}
 	setInvisible(m, ms)
+}
+
+const (
+	outcomeDeleted      = "deleted"
+	outcomeDeadLettered = "dead-lettered"
+	outcomePurged       = "purged"
+
+	maxFinished     = 50
+	maxFinishedBody = 2048
+)
+
+// finish remembers a message that is leaving the queue. A worker usually takes
+// a message out within milliseconds, so without this the console would show an
+// empty queue however much went through it.
+func finish(q *state.Queue, m *state.Message, outcome string) {
+	body := m.Body
+	if len(body) > maxFinishedBody {
+		body = strings.ToValidUTF8(body[:maxFinishedBody], "") + "…"
+	}
+	if outcome == outcomeDeleted {
+		q.Processed++
+	}
+	q.Finished = append(q.Finished, state.FinishedMessage{
+		ID: m.ID, Body: body, Sent: m.Sent, Received: m.Received, Finished: state.NowMs(),
+		Receives: m.ApproxReceiveCount, Outcome: outcome,
+	})
+	if len(q.Finished) > maxFinished {
+		q.Finished = append([]state.FinishedMessage(nil), q.Finished[len(q.Finished)-maxFinished:]...)
+	}
+}
+
+// purge empties a queue and returns how many messages that removed.
+func purge(q *state.Queue) int {
+	n := len(q.Messages)
+	for _, m := range q.Messages {
+		finish(q, m, outcomePurged)
+	}
+	q.Messages = []*state.Message{}
+	return n
 }
 
 type enqueueOpts struct {
@@ -283,6 +325,7 @@ func applyRedrive(s *state.State, q *state.Queue) {
 		if m.ApproxReceiveCount >= rd.max {
 			// Fresh enqueue: new id, count reset, attributes dropped (Node parity).
 			EnqueueLocked(s, dlqURL, m.Body, enqueueOpts{groupID: m.GroupID})
+			finish(q, m, outcomeDeadLettered)
 		} else {
 			survivors = append(survivors, m)
 		}
@@ -296,6 +339,8 @@ func removeByHandle(q *state.Queue, handle string) bool {
 	for _, m := range q.Messages {
 		if m.ReceiptHandle != handle {
 			kept = append(kept, m)
+		} else {
+			finish(q, m, outcomeDeleted)
 		}
 	}
 	q.Messages = kept
@@ -476,7 +521,7 @@ func handleQuery(w http.ResponseWriter, r *httpapi.Request, st *store.Store, act
 				missing = true
 				return
 			}
-			q.Messages = []*state.Message{}
+			purge(q)
 		})
 		if missing {
 			respond.ErrorXML(w, 400, "AWS.SimpleQueueService.NonExistentQueue", "Queue not found")
@@ -809,6 +854,8 @@ func RemoveByHandlesLocked(q *state.Queue, handles map[string]struct{}) {
 	for _, m := range q.Messages {
 		if _, drop := handles[m.ReceiptHandle]; !drop {
 			kept = append(kept, m)
+		} else {
+			finish(q, m, outcomeDeleted)
 		}
 	}
 	q.Messages = kept

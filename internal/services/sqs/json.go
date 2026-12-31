@@ -231,7 +231,7 @@ func handleJSON(w http.ResponseWriter, r *httpapi.Request, st *store.Store, acti
 	case "PurgeQueue":
 		st.With(func(s *state.State) {
 			if q := s.SQS.Queues[qurl]; q != nil {
-				q.Messages = []*state.Message{}
+				purge(q)
 			}
 		})
 		respond.JSON(w, 200, map[string]any{})
