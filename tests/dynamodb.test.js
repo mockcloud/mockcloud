@@ -37,6 +37,8 @@ describe('Table CRUD', () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.TableDescription.TableName, 'users');
     assert.equal(res.body.TableDescription.TableStatus, 'ACTIVE');
+    // Terraform and Crossplane wait for this one too.
+    assert.equal(res.body.TableDescription.WarmThroughput.Status, 'ACTIVE');
   });
 
   it('CreateTable rejects duplicate', async () => {
